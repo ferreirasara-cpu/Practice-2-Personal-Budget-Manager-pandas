@@ -18,8 +18,8 @@ What is inside:
   replacing the old content, so the file always matches the program.
 - rejected_path(path): the quarantine file next to path, for example
   data/transactions.csv -> data/transactions.rejected.csv.
-- save_rejected_rows(path, rejected_rows): writes the invalid rows of path
-  to its quarantine file.
+- save_rejected_rows(path, rejected_rows): adds the invalid rows of path
+  to the end of its quarantine file.
 - load_limits(path): reads the monthly spending limits from a CSV file and
   returns (limits, rejected), validated like the transactions.
 - save_limits(path, limits): writes the limits to the CSV file.
@@ -46,8 +46,9 @@ Rules followed:
   transactions, so when the working file is saved, its invalid rows go to
   the quarantine file next to it (transactions.csv -> transactions.rejected.csv)
   with the columns row_number, the original 7 columns, and reason. The
-  quarantine file is rewritten completely from the list in memory on each
-  save, so it never has duplicates.
+  quarantine file is appended to, never rewritten, so the rows of earlier
+  sessions are kept. Each invalid row is written once: after the first save
+  it is no longer in the main file, so it is not loaded again.
 - Rows of an imported file are not quarantined: that file is only read,
   never rewritten, so its rows are never lost.
 """
@@ -183,14 +184,24 @@ def rejected_path(path: str | Path) -> Path:
 
 
 def save_rejected_rows(path: str | Path, rejected_rows: list[dict[str, str]]) -> None:
-    """Write the invalid rows of path to its quarantine file, replacing its content."""
+    """Add the invalid rows of path to the end of its quarantine file.
+
+    The file is appended to, never rewritten, so the rows saved in earlier
+    sessions are kept. The header is written only when the file is new.
+    """
     quarantine = rejected_path(path)
     quarantine.parent.mkdir(exist_ok=True)   # same as in save_transactions
-    # "w" mode: the file is written again from zero with the list in memory,
-    # so the same row can never appear twice.
-    with open(quarantine, "w", newline="", encoding="utf-8") as file:
+
+    # Check BEFORE opening: "a" mode creates the file if it is missing,
+    # so after open() it would always exist.
+    is_new_file = not quarantine.exists()
+
+    # "a" mode adds to the end of the file and keeps what is already there.
+    with open(quarantine, "a", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=REJECTED_FIELDS)
-        writer.writeheader()
+        # Only a new file needs the header, or it would appear in the middle.
+        if is_new_file:
+            writer.writeheader()
         for row in rejected_rows:
             writer.writerow(row)
 

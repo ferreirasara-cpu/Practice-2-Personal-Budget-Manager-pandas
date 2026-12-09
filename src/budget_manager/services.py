@@ -132,13 +132,19 @@ class Budget:
 
     def save(self) -> None:
         """Write all transactions to the CSV file. Called after every change."""
-        save_transactions(self.path, self._transactions)
-
         # save_transactions only writes valid rows, so the invalid rows of the
         # working file go to the quarantine file next to it. Only when there
         # are some: otherwise an old quarantine file is left as it is.
+        # The quarantine file is written FIRST: if the main write below fails,
+        # the bad rows are still in the main file, so they are quarantined
+        # again on the next run (a possible duplicate, but never a loss).
         if self._rejected_rows:
             save_rejected_rows(self.path, self._rejected_rows)
+            # The rows are now in the quarantine file. Empty the list so the
+            # next save in this session does not append them a second time.
+            self._rejected_rows = []
+
+        save_transactions(self.path, self._transactions)
 
     def _biggest_id_number(self) -> int:
         """Internal helper: the number of the biggest id used, or 0 if there are none."""
