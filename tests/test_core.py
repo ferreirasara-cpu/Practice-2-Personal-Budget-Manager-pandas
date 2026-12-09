@@ -56,6 +56,8 @@ SAMPLE_FILE = Path("data/sample_transactions.csv")
 # test, so tests never touch the real data/transactions.csv.
 TEST_FILE = Path("tests/tmp_test_transactions.csv")
 TEST_LIMITS = Path("tests/tmp_test_limits.csv")
+# The quarantine file for test 10: original file name + ".rejected.csv".
+TEST_REJECTED = Path("tests/tmp_test_transactions.rejected.csv")
 
 # A file that is never created, to check what happens the first time.
 MISSING_FILE = Path("tests/this_file_is_never_created.csv")
@@ -84,6 +86,9 @@ def clean_test_file() -> None:
     # so nothing from a previous test is left inside.
     save_transactions(TEST_FILE, [])
     save_limits(TEST_LIMITS, {})
+    # Delete the quarantine file, so a leftover file never makes a test pass.
+    if TEST_REJECTED.exists():
+        TEST_REJECTED.unlink()
 
 
 def new_budget() -> Budget:
@@ -510,6 +515,42 @@ def test_invalid_limits_file_is_reported() -> None:
     assert budget.rejected == [f"{TEST_LIMITS}: the first line must be: category,limit"]
     clean_test_file()
 
+# ---------------------------------------------------------------------------
+# 10.keep rejected rows: Rejected rows are never deleted: before the main file is rewritten,
+# they are saved with their reason in a separate file called transactions.rejected.csv
+# ---------------------------------------------------------------------------
+def test_invalid_rows_are_kept_after_save():
+    clean_test_file()
+
+    # my test file: 2 good rows and 1 bad row (the -5 is not allowed)
+    text = "id,date,kind,category,subcategory,amount,currency\n"
+    text = text + "T001,2026-09-01,income,salary,payroll,1500.00,EUR\n"
+    text = text + "T002,2026-09-02,expense,food,supermarket,18.50,EUR\n"
+    text = text + "T003,2026-09-03,expense,food,supermarket,-5,EUR\n"
+    TEST_FILE.write_text(text, encoding="utf-8")
+
+    # open the budget and add one transaction (this saves the file)
+    budget = Budget(TEST_FILE, TEST_LIMITS)
+    budget.add("2026-09-10", "expense", "food", "supermarket", "20", "EUR")
+
+    # the main file should have 3 good rows now
+    result = load_transactions(TEST_FILE)
+    accepted = result[0]
+    assert len(accepted) == 3
+
+    # the rejected file should exist
+    assert TEST_REJECTED.exists()
+
+    # it should have the header + 1 rejected row = 2 lines
+    lines = TEST_REJECTED.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+
+    # the rejected row is T003, and it says why it was rejected
+    # (the message is "amount must be > 0, got -5")
+    assert "T003" in lines[1]
+    assert "amount" in lines[1]
+    clean_test_file()
+
 
 # ---------------------------------------------------------------------------
 # Run all tests
@@ -541,6 +582,7 @@ if __name__ == "__main__":
         test_limit_status_under_at_and_over,
         test_limits_are_saved_and_validated,
         test_invalid_limits_file_is_reported,
+        test_invalid_rows_are_kept_after_save,
     ]
     print()
     for test in tests:
