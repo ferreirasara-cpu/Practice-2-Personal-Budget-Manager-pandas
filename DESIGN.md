@@ -122,3 +122,5 @@ sequenceDiagram
 ## Practice 2: invalid rows are quarantined, never deleted
 
 When the program saves the working file, the invalid rows it found when loading are appended to a separate file next to it (`transactions.rejected.csv`), with their row number and the reason. I chose to append instead of rewriting: a rewrite only knows the rows rejected in the current run, so rows quarantined in an earlier run would be lost. Rows from imported files are not quarantined, because the import file is only read and never changes.
+
+The quarantine file is written before the main file. If the main write fails, the bad rows are still in the main file and are quarantined again on the next run: a possible duplicate, but never a loss.
