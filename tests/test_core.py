@@ -195,7 +195,7 @@ def test_category_and_subcategory_rules() -> None:
 # ---------------------------------------------------------------------------
 
 def test_load_sample_file() -> None:
-    accepted, rejected = load_transactions(SAMPLE_FILE)
+    accepted, rejected, _ = load_transactions(SAMPLE_FILE)
 
     # The sample has 18 rows: 7 valid (6 EUR, 1 USD) and 11 invalid on purpose.
     assert len(accepted) == 7
@@ -214,7 +214,7 @@ def test_load_sample_file() -> None:
 
 def test_missing_working_file_starts_empty() -> None:
     assert not MISSING_FILE.exists()
-    accepted, rejected = load_transactions(MISSING_FILE)
+    accepted, rejected, _ = load_transactions(MISSING_FILE)
     assert accepted == []
     assert rejected == []
 
@@ -225,10 +225,10 @@ def test_missing_working_file_starts_empty() -> None:
 
 def test_save_and_load_round_trip() -> None:
     clean_test_file()
-    original, _ = load_transactions(SAMPLE_FILE)
+    original, _, _ = load_transactions(SAMPLE_FILE)
 
     save_transactions(TEST_FILE, original)
-    loaded, rejected = load_transactions(TEST_FILE)
+    loaded, rejected, _ = load_transactions(TEST_FILE)
 
     # Same transactions, same values, nothing rejected.
     assert rejected == []
@@ -318,7 +318,7 @@ def test_failed_add_changes_nothing() -> None:
     assert message == "amount must be > 0, got -1"
     # Nothing was added, in memory or in the file.
     assert budget.transactions == []
-    assert load_transactions(TEST_FILE) == ([], [])
+    assert load_transactions(TEST_FILE) == ([], [], [])
 
 
 def test_transactions_cannot_be_changed_from_outside() -> None:

@@ -7,13 +7,19 @@ Transaction objects, and saves them back.
 (Brief: "Storage - persistence and file I/O", its own layer.)
 
 What is inside:
-- load_transactions(path): reads the CSV and returns two lists:
+- load_transactions(path): reads the CSV and returns three lists:
     - accepted: the valid Transaction objects.
     - rejected: the invalid rows, as messages with the row number,
       for example "Row 6: amount must be > 0, got -5".
+    - rejected_rows: the same invalid rows as dictionaries, with the row
+      number, the original 7 values and the reason, so they can be saved.
   One bad row never stops the rest of the file from loading.
 - save_transactions(path, transactions): writes all transactions to the CSV,
   replacing the old content, so the file always matches the program.
+- rejected_path(path): the quarantine file next to path, for example
+  data/transactions.csv -> data/transactions.rejected.csv.
+- save_rejected_rows(path, rejected_rows): writes the invalid rows of path
+  to its quarantine file.
 - load_limits(path): reads the monthly spending limits from a CSV file and
   returns (limits, rejected), validated like the transactions.
 - save_limits(path, limits): writes the limits to the CSV file.
@@ -22,11 +28,12 @@ Tools used:
 - with open(...) so the file is always closed (manual 7.1).
 - csv.DictReader / csv.DictWriter with newline="" (manual 7.3).
 - pathlib.Path for paths, .exists() and .mkdir(exist_ok=True) (manual 7.2).
-  .parent (the folder of a file) is not in the manual (see AI_DISCLOSURE.md).
+  .parent (the folder of a file) and .stem (the file name without ".csv")
+  are not in the manual (see AI_DISCLOSURE.md).
 - try / except / else inside the loop: the validation loop pattern (manual 7.5).
 - enumerate(..., start=2) for spreadsheet-style row numbers (manual 6.2).
 - A set to detect repeated ids (manual 5.4).
-- Returning two values as a tuple (manual 5.3).
+- Returning several values as a tuple (manual 5.3).
 - Only CSV files, as the course asked: transactions and limits are both
   flat tables (manual 7.3).
 
@@ -35,9 +42,14 @@ Rules followed:
 - Duplicate ids are rejected: the first one is kept, the next ones are reported.
 - A file without the 7 columns (for example separated by ";") raises ONE
   ValueError for the whole file, instead of one error per row.
-- save_transactions only writes valid transactions. Invalid rows are not
-  saved, so it must never be used on the sample file, or its invalid rows
-  would be lost. The program saves to data/transactions.csv instead.
+- Invalid rows are never deleted. save_transactions only writes valid
+  transactions, so when the working file is saved, its invalid rows go to
+  the quarantine file next to it (transactions.csv -> transactions.rejected.csv)
+  with the columns row_number, the original 7 columns, and reason. The
+  quarantine file is rewritten completely from the list in memory on each
+  save, so it never has duplicates.
+- Rows of an imported file are not quarantined: that file is only read,
+  never rewritten, so its rows are never lost.
 """
 
 import csv
@@ -49,20 +61,32 @@ from budget_manager.validation import validate_amount, validate_limit_category
 # The 2 columns of the limits file, in order (like FIELDS for transactions).
 LIMIT_FIELDS: list[str] = ["category", "limit"]
 
+# The columns of the quarantine file: the row number, the 7 original
+# columns, and the reason it was rejected.
+REJECTED_FIELDS: list[str] = ["row_number"] + FIELDS + ["reason"]
 
-def load_transactions(path: str | Path) -> tuple[list[Transaction], list[str]]:
-    """Read a CSV file and return (accepted transactions, rejected messages)."""
+
+def load_transactions(
+    path: str | Path,
+) -> tuple[list[Transaction], list[str], list[dict[str, str]]]:
+    """Read a CSV file and return (accepted, rejected messages, rejected rows).
+
+    rejected_rows has one dictionary per invalid row, with the keys
+    row_number, the 7 original columns and reason, ready to be saved
+    with save_rejected_rows.
+    """
     # Path() turns the text "data/sample.csv" into a path object (manual 7.2).
     path = Path(path)
 
-    # The two lists we will return.
+    # The three lists we will return.
     accepted: list[Transaction] = []
     rejected: list[str] = []
+    rejected_rows: list[dict[str, str]] = []
 
     # If the file does not exist (first time using the program),
-    # we return two empty lists instead of crashing.
+    # we return three empty lists instead of crashing.
     if not path.exists():
-        return accepted, rejected
+        return accepted, rejected, rejected_rows
 
     # A set to remember the ids we have already accepted.
     # A set is used because we only ask "have I seen this id?" (manual 5.4).
@@ -107,14 +131,22 @@ def load_transactions(path: str | Path) -> tuple[list[Transaction], list[str]]:
                 # (Brief: "Row 4: amount must be > 0." - specific and locatable.)
                 rejected.append(f"Row {row_number}: {error}")
 
+                # Keep the original row too, exactly as it was in the file,
+                # so it can be saved and never lost.
+                raw_row = {"row_number": str(row_number)}
+                for field in FIELDS:
+                    raw_row[field] = row[field]
+                raw_row["reason"] = str(error)
+                rejected_rows.append(raw_row)
+
             else:
                 # "else" runs only when there was no error (manual 3.2).
                 accepted.append(transaction)
                 seen_ids.add(transaction.id)
 
-    # Two values returned together as a tuple; the caller unpacks them:
-    # accepted, rejected = load_transactions(...)
-    return accepted, rejected
+    # Three values returned together as a tuple; the caller unpacks them:
+    # accepted, rejected, rejected_rows = load_transactions(...)
+    return accepted, rejected, rejected_rows
 
 
 def save_transactions(path: str | Path, transactions: list[Transaction]) -> None:
@@ -141,6 +173,26 @@ def save_transactions(path: str | Path, transactions: list[Transaction]) -> None
         # that DictWriter needs (see models.py).
         for transaction in transactions:
             writer.writerow(transaction.to_dict())
+
+
+def rejected_path(path: str | Path) -> Path:
+    """The quarantine file next to path: transactions.csv -> transactions.rejected.csv."""
+    path = Path(path)
+    # .stem is the file name without ".csv", for example "transactions".
+    return path.parent / (path.stem + ".rejected.csv")
+
+
+def save_rejected_rows(path: str | Path, rejected_rows: list[dict[str, str]]) -> None:
+    """Write the invalid rows of path to its quarantine file, replacing its content."""
+    quarantine = rejected_path(path)
+    quarantine.parent.mkdir(exist_ok=True)   # same as in save_transactions
+    # "w" mode: the file is written again from zero with the list in memory,
+    # so the same row can never appear twice.
+    with open(quarantine, "w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=REJECTED_FIELDS)
+        writer.writeheader()
+        for row in rejected_rows:
+            writer.writerow(row)
 
 
 def load_limits(path: str | Path) -> tuple[dict[str, float], list[str]]:
