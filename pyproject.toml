@@ -4,7 +4,9 @@ version = "1.0.0"
 description = "Interactive personal budget manager (command line)"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pandas>=3.1.2",
+]
 
 # Creates the command "budget", so the program can be started with:
 #   uv run budget
@@ -17,3 +19,8 @@ budget = "budget_manager.cli:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
