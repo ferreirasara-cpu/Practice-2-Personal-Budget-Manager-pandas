@@ -16,6 +16,8 @@ What is inside:
   One bad row never stops the rest of the file from loading.
 - save_transactions(path, transactions): writes all transactions to the CSV,
   replacing the old content, so the file always matches the program.
+- _atomic_write_csv(path, fieldnames, rows): the internal helper that
+  save_transactions and save_limits use to replace a file safely.
 - rejected_path(path): the quarantine file next to path, for example
   data/transactions.csv -> data/transactions.rejected.csv.
 - save_rejected_rows(path, rejected_rows): adds the invalid rows of path
@@ -30,6 +32,10 @@ Tools used:
 - pathlib.Path for paths, .exists() and .mkdir(exist_ok=True) (manual 7.2).
   .parent (the folder of a file) and .stem (the file name without ".csv")
   are not in the manual (see AI_DISCLOSURE.md).
+- Not in the manual either (see AI_DISCLOSURE.md), for the atomic write:
+  os.replace (swap two files in one step), os.fsync (force the data to the
+  disk), path.with_name (the same folder, another file name) and .unlink()
+  (delete a file).
 - try / except / else inside the loop: the validation loop pattern (manual 7.5).
 - enumerate(..., start=2) for spreadsheet-style row numbers (manual 6.2).
 - A set to detect repeated ids (manual 5.4).
@@ -39,6 +45,10 @@ Tools used:
 
 Rules followed:
 - If the file does not exist yet, the program starts with an empty list.
+- Saving never damages the old file. save_transactions and save_limits write
+  a temporary file next to the real one (transactions.csv.tmp) and then swap
+  it in with os.replace in one step. If the save fails halfway, the old file
+  is kept exactly as it was and the temporary file is deleted.
 - Duplicate ids are rejected: the first one is kept, the next ones are reported.
 - A file without the 7 columns (for example separated by ";") raises ONE
   ValueError for the whole file, instead of one error per row.
@@ -54,6 +64,7 @@ Rules followed:
 """
 
 import csv
+import os
 from pathlib import Path
 
 from budget_manager.models import FIELDS, Transaction
@@ -150,30 +161,61 @@ def load_transactions(
     return accepted, rejected, rejected_rows
 
 
-def save_transactions(path: str | Path, transactions: list[Transaction]) -> None:
-    """Write all transactions to the CSV file, replacing its content."""
-    path = Path(path)
+def _atomic_write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, str]]) -> None:
+    """Internal helper: replace the CSV file at path with rows, all or nothing.
 
+    If anything fails, the old file is left exactly as it was.
+    """
     # Creates the folder (for example "data/") if it does not exist yet.
     # path.parent is the folder that contains the file;
     # exist_ok=True means "no error if it already exists" (manual 7.2).
     path.parent.mkdir(exist_ok=True)
 
-    # "w" mode erases the old file and writes it again from zero.
+    # Opening the real file in "w" mode would erase it at once: if writing
+    # then failed halfway, the old data would be lost. So we write a
+    # temporary file first, for example transactions.csv.tmp.
+    # It must be in the SAME folder: os.replace is only atomic inside one
+    # filesystem, and another folder could be on another disk.
+    temporary = path.with_name(path.name + ".tmp")
+
+    try:
+        with open(temporary, "w", newline="", encoding="utf-8") as file:
+            # DictWriter writes dictionaries as rows, using fieldnames as the columns.
+            writer = csv.DictWriter(file, fieldnames=fieldnames)
+            # The first line of the file, for example id,date,kind,...
+            # (Manual 7.3 trap: forgetting writeheader() on a new CSV.)
+            writer.writeheader()
+            writer.writerows(rows)
+
+            # flush() sends Python's buffer to the operating system, and
+            # os.fsync() asks the system to really write it to the disk,
+            # so the temporary file is complete before it takes the old one's place.
+            file.flush()
+            os.fsync(file.fileno())
+
+        # os.replace swaps the files in one step: anyone reading the file sees
+        # the whole old file or the whole new one, never half of each.
+        os.replace(temporary, path)
+
+    except Exception:
+        # Something failed: the real file was never touched. Delete the
+        # half-written temporary file, then raise the same error again
+        # ("raise" alone re-raises it), so the caller still sees it.
+        if temporary.exists():
+            temporary.unlink()
+        raise
+
+
+def save_transactions(path: str | Path, transactions: list[Transaction]) -> None:
+    """Write all transactions to the CSV file, replacing its content safely."""
+    # One dictionary per transaction. to_dict() gives the dictionary
+    # that DictWriter needs (see models.py). List comprehension (manual 6.1).
+    rows = [transaction.to_dict() for transaction in transactions]
+
     # We always write ALL the transactions, so the file is a full copy
     # of what the program has in memory (this is what makes undo safe).
-    with open(path, "w", newline="", encoding="utf-8") as file:
-        # DictWriter writes dictionaries as rows, using FIELDS as the columns.
-        writer = csv.DictWriter(file, fieldnames=FIELDS)
-
-        # The first line of the file: id,date,kind,...
-        # (Manual 7.3 trap: forgetting writeheader() on a new CSV.)
-        writer.writeheader()
-
-        # One row per transaction. to_dict() gives the dictionary
-        # that DictWriter needs (see models.py).
-        for transaction in transactions:
-            writer.writerow(transaction.to_dict())
+    # The write is atomic: if it fails, the old file is kept as it was.
+    _atomic_write_csv(Path(path), FIELDS, rows)
 
 
 def rejected_path(path: str | Path) -> Path:
@@ -251,12 +293,11 @@ def load_limits(path: str | Path) -> tuple[dict[str, float], list[str]]:
 
 
 def save_limits(path: str | Path, limits: dict[str, float]) -> None:
-    """Write the limits to the CSV file, replacing its content."""
-    path = Path(path)
-    path.parent.mkdir(exist_ok=True)   # same as in save_transactions
-    with open(path, "w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=LIMIT_FIELDS)
-        writer.writeheader()
-        # .items() gives (category, amount) pairs (manual 5.5).
-        for category, amount in limits.items():
-            writer.writerow({"category": category, "limit": f"{amount:.2f}"})
+    """Write the limits to the CSV file, replacing its content safely."""
+    # .items() gives (category, amount) pairs (manual 5.5).
+    rows = [
+        {"category": category, "limit": f"{amount:.2f}"}
+        for category, amount in limits.items()
+    ]
+    # Same atomic write as save_transactions.
+    _atomic_write_csv(Path(path), LIMIT_FIELDS, rows)
