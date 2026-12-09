@@ -69,6 +69,7 @@ from budget_manager.storage import (
     load_limits,
     load_transactions,
     save_limits,
+    save_rejected_rows,
     save_transactions,
 )
 from budget_manager.validation import validate_amount, validate_limit_category
@@ -94,9 +95,13 @@ class Budget:
 
         # Load both files. The _ means "internal": other files use the
         # properties below. "rejected" keeps the bad rows to warn the user.
-        self._transactions, rejected_rows = load_transactions(path)
+        self._transactions, rejected_rows, raw_rejected = load_transactions(path)
         self._limits, rejected_limits = load_limits(limits_path)
         self.rejected = rejected_rows + rejected_limits
+
+        # The invalid rows of the working file, exactly as they were written.
+        # save() puts them in the quarantine file, so they are never lost.
+        self._rejected_rows = raw_rejected
 
     # ------------------------------------------------------------------
     # Read-only properties (manual 10.3)
@@ -127,6 +132,18 @@ class Budget:
 
     def save(self) -> None:
         """Write all transactions to the CSV file. Called after every change."""
+        # save_transactions only writes valid rows, so the invalid rows of the
+        # working file go to the quarantine file next to it. Only when there
+        # are some: otherwise an old quarantine file is left as it is.
+        # The quarantine file is written FIRST: if the main write below fails,
+        # the bad rows are still in the main file, so they are quarantined
+        # again on the next run (a possible duplicate, but never a loss).
+        if self._rejected_rows:
+            save_rejected_rows(self.path, self._rejected_rows)
+            # The rows are now in the quarantine file. Empty the list so the
+            # next save in this session does not append them a second time.
+            self._rejected_rows = []
+
         save_transactions(self.path, self._transactions)
 
     def _biggest_id_number(self) -> int:
@@ -203,7 +220,9 @@ class Budget:
             raise ValueError(f"file '{path}' was not found")
 
         # Read the other file. It is never written, only read.
-        loaded, rejected = load_transactions(path)
+        # Its invalid rows are NOT quarantined (the _ ignores them): the import
+        # file is never rewritten, so its rows are never lost.
+        loaded, rejected, _ = load_transactions(path)
 
         # Duplicate policy: importing the same file twice must not count every
         # transaction twice. A row identical to a transaction ALREADY in the
