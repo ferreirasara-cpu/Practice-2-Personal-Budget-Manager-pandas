@@ -589,6 +589,57 @@ def test_quarantine_keeps_older_rows():
 
 
 # ---------------------------------------------------------------------------
+# 11. Safe saving: a save that fails halfway never damages the original file
+# ---------------------------------------------------------------------------
+
+def test_failed_save_keeps_the_original_file() -> None:
+    clean_test_file()
+
+    # The file before the save: a header and 1 valid row.
+    before = "id,date,kind,category,subcategory,amount,currency\n"
+    before = before + "T001,2026-09-01,income,salary,payroll,1500.00,EUR\n"
+    TEST_FILE.write_text(before, encoding="utf-8")
+
+    # A fake transaction that breaks when it is written.
+    class BrokenTransaction:
+        def to_dict(self) -> dict[str, str]:
+            raise ValueError("broken on purpose")
+
+    # The first transaction is written, then the second one breaks.
+    # (T002 is different from the row in the file, so a half-written file
+    # can never look the same as the original by accident.)
+    good = Transaction("T002", "2026-09-02", "expense", "food", "supermarket", "18.50", "EUR")
+    try:
+        save_transactions(TEST_FILE, [good, BrokenTransaction()])
+    except ValueError:
+        pass
+
+    # The original file is exactly the same, and no temporary file is left.
+    assert TEST_FILE.read_text(encoding="utf-8") == before
+    assert list(Path("tests").glob("*.tmp")) == []
+    clean_test_file()
+
+
+def test_failed_limits_save_keeps_the_original_file() -> None:
+    clean_test_file()
+
+    # The limits file before the save.
+    before = "category,limit\nfood,300.00\n"
+    TEST_LIMITS.write_text(before, encoding="utf-8")
+
+    # "not a number" is not a number, so f"{amount:.2f}" raises ValueError.
+    try:
+        save_limits(TEST_LIMITS, {"food": "not a number"})
+    except ValueError:
+        pass
+
+    # The original file is exactly the same, and no temporary file is left.
+    assert TEST_LIMITS.read_text(encoding="utf-8") == before
+    assert list(Path("tests").glob("*.tmp")) == []
+    clean_test_file()
+
+
+# ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
 
@@ -620,6 +671,8 @@ if __name__ == "__main__":
         test_invalid_limits_file_is_reported,
         test_invalid_rows_are_kept_after_save,
         test_quarantine_keeps_older_rows,
+        test_failed_save_keeps_the_original_file,
+        test_failed_limits_save_keeps_the_original_file,
     ]
     print()
     for test in tests:
