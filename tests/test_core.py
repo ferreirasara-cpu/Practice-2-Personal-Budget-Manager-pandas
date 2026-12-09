@@ -552,6 +552,42 @@ def test_invalid_rows_are_kept_after_save():
     clean_test_file()
 
 
+def test_quarantine_keeps_older_rows():
+    clean_test_file()
+
+    # my test file: 1 good row and 1 bad row (the -5 is not allowed)
+    text = "id,date,kind,category,subcategory,amount,currency\n"
+    text = text + "T001,2026-09-01,income,salary,payroll,1500.00,EUR\n"
+    text = text + "T003,2026-09-03,expense,food,supermarket,-5,EUR\n"
+    TEST_FILE.write_text(text, encoding="utf-8")
+
+    # open the budget and add one transaction (this saves both files)
+    budget = Budget(TEST_FILE, TEST_LIMITS)
+    budget.add("2026-09-10", "expense", "food", "supermarket", "20", "EUR")
+
+    # add a new bad row (the -7 is not allowed) at the end of the main file,
+    # like a user editing the file by hand ("a" mode adds to the end)
+    with open(TEST_FILE, "a", newline="", encoding="utf-8") as file:
+        file.write("T010,2026-09-12,expense,food,supermarket,-7,EUR\n")
+
+    # open the budget again and add one more transaction
+    budget = Budget(TEST_FILE, TEST_LIMITS)
+    budget.add("2026-09-15", "expense", "food", "supermarket", "30", "EUR")
+
+    # the quarantine file should keep the old bad row AND the new one:
+    # header + T003 + T010 = 3 lines
+    lines = TEST_REJECTED.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    assert "T003" in lines[1]
+    assert "T010" in lines[2]
+
+    # saving again must not write the same rows twice: still 3 lines
+    budget.save()
+    lines = TEST_REJECTED.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    clean_test_file()
+
+
 # ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
@@ -583,6 +619,7 @@ if __name__ == "__main__":
         test_limits_are_saved_and_validated,
         test_invalid_limits_file_is_reported,
         test_invalid_rows_are_kept_after_save,
+        test_quarantine_keeps_older_rows,
     ]
     print()
     for test in tests:
