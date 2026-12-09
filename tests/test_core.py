@@ -639,6 +639,35 @@ def test_failed_limits_save_keeps_the_original_file() -> None:
     clean_test_file()
 
 
+def test_failed_write_leaves_no_temporary_file() -> None:
+    # This test calls a private helper (the name starts with "_") on purpose:
+    # only a failure INSIDE the write, after the temporary file was opened,
+    # reaches the code that deletes the temporary file.
+    from budget_manager.storage import _atomic_write_csv
+
+    clean_test_file()
+
+    # The file before the write.
+    before = "id\nT999\n"
+    TEST_FILE.write_text(before, encoding="utf-8")
+
+    # DictWriter writes T001, then raises ValueError on the second row,
+    # because "extra" is not one of the columns. At that moment the
+    # temporary file already exists.
+    failed = False
+    try:
+        _atomic_write_csv(TEST_FILE, ["id"], [{"id": "T001"}, {"id": "T002", "extra": "x"}])  # type: ignore
+    except ValueError:
+        failed = True
+
+    # The write really failed, the original file is the same,
+    # and the temporary file was deleted.
+    assert failed
+    assert TEST_FILE.read_text(encoding="utf-8") == before
+    assert list(Path("tests").glob("*.tmp")) == []
+    clean_test_file()
+
+
 # ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
@@ -673,6 +702,7 @@ if __name__ == "__main__":
         test_quarantine_keeps_older_rows,
         test_failed_save_keeps_the_original_file,
         test_failed_limits_save_keeps_the_original_file,
+        test_failed_write_leaves_no_temporary_file,
     ]
     print()
     for test in tests:
