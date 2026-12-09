@@ -16,3 +16,4 @@ wheels/
 data/transactions.csv
 data/limits.csv
 tests/tmp_test_*
+*.rejected.csv
