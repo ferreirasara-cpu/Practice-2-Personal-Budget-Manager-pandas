@@ -47,6 +47,7 @@ TMP_MONTH_BOUNDARY = Path("tests/tmp_test_month_boundary.csv")
 TMP_INCOME_ONLY = Path("tests/tmp_test_income_only.csv")
 TMP_RANKING_TIE = Path("tests/tmp_test_ranking_tie.csv")
 TMP_TWO_CURRENCIES = Path("tests/tmp_test_two_currencies.csv")
+TMP_THREE_CURRENCIES = Path("tests/tmp_test_three_currencies.csv")
 
 HEADER = "id,date,kind,category,amount,currency\n"
 
@@ -214,6 +215,48 @@ def test_ranking_currencies_are_separate() -> None:
     )
     ranking = category_ranking(load_valid(TMP_TWO_CURRENCIES))
     assert ranking["share_of_currency_expenses_pct"].tolist() == [100.0, 100.0]
+
+
+def test_all_three_currencies_stay_separate() -> None:
+    # GBP is accepted by validation.py but no sample file uses it, so
+    # nothing proved that a third currency is handled like the other two.
+    # The amounts are chosen so that mixing them would be obvious: every
+    # currency has exactly 100 of income, but a different expense.
+    delete_if_exists(TMP_THREE_CURRENCIES)
+    TMP_THREE_CURRENCIES.write_text(
+        HEADER
+        + "T001,2026-09-01,income,salary,100.00,EUR\n"
+        + "T002,2026-09-02,income,salary,100.00,USD\n"
+        + "T003,2026-09-03,income,salary,100.00,GBP\n"
+        + "T004,2026-09-04,expense,food,10.00,EUR\n"
+        + "T005,2026-09-05,expense,food,20.00,USD\n"
+        + "T006,2026-09-06,expense,food,30.00,GBP\n"
+        + "T007,2026-09-07,expense,home,30.00,GBP\n",
+        encoding="utf-8",
+    )
+    valid = load_valid(TMP_THREE_CURRENCIES)
+
+    # One overview row per currency, each with its own balance. A single
+    # mixed total would be income 300 and expenses 90.
+    result = overview(valid)
+    assert result["currency"].tolist() == ["EUR", "GBP", "USD"]
+    assert row_of(result, "EUR")["balance"] == 90.00
+    assert row_of(result, "USD")["balance"] == 80.00
+    assert row_of(result, "GBP")["balance"] == 40.00
+
+    # GBP has two expenses of 30.00, so each is half of GBP spending, not
+    # 30/90 of everything. food is 100% of EUR and of USD spending.
+    ranking = category_ranking(valid)
+    shares = dict(
+        zip(
+            zip(ranking["currency"], ranking["category"]),
+            ranking["share_of_currency_expenses_pct"],
+        )
+    )
+    assert shares[("EUR", "food")] == 100.0
+    assert shares[("USD", "food")] == 100.0
+    assert shares[("GBP", "food")] == 50.0
+    assert shares[("GBP", "home")] == 50.0
 
 
 def test_ranking_input_is_not_changed() -> None:
