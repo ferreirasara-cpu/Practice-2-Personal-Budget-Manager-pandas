@@ -2,7 +2,8 @@
 test_analysis.py - Tests for budget_manager/analysis.py (pandas version).
 
 Each test checks one behavior of overview, monthly_summary,
-category_ranking or currencies_without_expenses, following
+category_ranking, currencies_without_expenses or filter_transactions,
+following
 Think -> Predict -> Test: the expected value is written in the assert
 before running the code. Expected values come from tests/EXPECTED.md.
 
@@ -19,15 +20,20 @@ Tools used:
 - df["column"].tolist() to compare a whole column with a list.
 - df.loc[condition].iloc[0] to pick one row of a summary.
 - abs() and .sum() to check that the shares add up to 100.
+- round(..., 2) on a sum of amounts, because a float sum like
+  45.50 + 62.30 + 54.20 + 28.00 can be a tiny bit off 190.00.
+- pytest.raises to check that a bad filter raises an error.
 """
 
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from budget_manager.analysis import (
     category_ranking,
     currencies_without_expenses,
+    filter_transactions,
     monthly_summary,
     overview,
 )
@@ -217,3 +223,90 @@ def test_ranking_input_is_not_changed() -> None:
     category_ranking(valid)
     currencies_without_expenses(valid)
     assert valid.columns.tolist() == columns_before
+
+
+def test_filter_by_month() -> None:
+    # September 2026: T001 to T009, and the USD income T020.
+    result = filter_transactions(load_valid(VALID_SAMPLE), year_month="2026-09")
+    assert len(result) == 10
+    assert result["id"].tolist() == [
+        "T001", "T002", "T003", "T004", "T005",
+        "T006", "T007", "T008", "T009", "T020",
+    ]
+
+
+def test_filter_by_category() -> None:
+    # Every food expense, in both months.
+    result = filter_transactions(load_valid(VALID_SAMPLE), category="food")
+    assert len(result) == 7
+
+
+def test_filter_by_month_and_category_september() -> None:
+    # From tests/EXPECTED.md, filters.
+    result = filter_transactions(
+        load_valid(VALID_SAMPLE), year_month="2026-09", category="food"
+    )
+    assert result["id"].tolist() == ["T003", "T005", "T008", "T009"]
+    assert round(result["amount"].sum(), 2) == 190.00
+
+
+def test_filter_by_month_and_category_october() -> None:
+    # From tests/EXPECTED.md, filters.
+    result = filter_transactions(
+        load_valid(VALID_SAMPLE), year_month="2026-10", category="food"
+    )
+    assert result["id"].tolist() == ["T010", "T014", "T016"]
+    assert round(result["amount"].sum(), 2) == 137.50
+
+
+def test_filter_without_filters_returns_everything() -> None:
+    # No filter given: every row.
+    result = filter_transactions(load_valid(VALID_SAMPLE))
+    assert len(result) == 22
+
+
+def test_filter_with_no_match_is_empty() -> None:
+    # A correct month with no transactions: empty, not an error.
+    result = filter_transactions(load_valid(VALID_SAMPLE), year_month="2026-11")
+    assert len(result) == 0
+
+
+def test_filter_month_boundary() -> None:
+    # T010 is 2026-10-01: in October, not in September.
+    valid = load_valid(VALID_SAMPLE)
+    september = filter_transactions(valid, year_month="2026-09")
+    october = filter_transactions(valid, year_month="2026-10")
+    assert "T010" not in september["id"].tolist()
+    assert "T010" in october["id"].tolist()
+
+
+def test_filter_category_in_capitals() -> None:
+    # "FOOD" is cleaned to "food", like in validate_rows.
+    valid = load_valid(VALID_SAMPLE)
+    capitals = filter_transactions(valid, category="FOOD")
+    lower = filter_transactions(valid, category="food")
+    assert capitals["id"].tolist() == lower["id"].tolist()
+    assert len(capitals) == 7
+
+
+def test_filter_by_currency() -> None:
+    # "usd" is cleaned to "USD": the two USD incomes.
+    result = filter_transactions(load_valid(VALID_SAMPLE), currency="usd")
+    assert result["id"].tolist() == ["T020", "T021"]
+
+
+def test_filter_bad_month_is_reported() -> None:
+    # "2026-5" is not YYYY-MM: an error, not an empty result.
+    with pytest.raises(ValueError) as error:
+        filter_transactions(load_valid(VALID_SAMPLE), year_month="2026-5")
+    assert "YYYY-MM" in str(error.value)
+
+
+def test_filter_input_is_not_changed() -> None:
+    # The filter returns a copy: valid keeps its columns and its rows.
+    valid = load_valid(VALID_SAMPLE)
+    columns_before = valid.columns.tolist()
+    rows_before = len(valid)
+    filter_transactions(valid, year_month="2026-09", category="food")
+    assert valid.columns.tolist() == columns_before
+    assert len(valid) == rows_before
