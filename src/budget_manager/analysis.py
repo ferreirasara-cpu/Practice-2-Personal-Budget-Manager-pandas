@@ -2,10 +2,10 @@
 analysis.py - Summaries of the valid transactions (pandas version).
 
 This file turns the valid DataFrame from loading.validate_rows into small
-summary tables: an overview per currency and a monthly summary. It never
-prints and never asks for input: every function receives a DataFrame and
-returns a NEW DataFrame, and cli.py decides how to show it. The DataFrame
-received is never changed.
+summary tables: an overview per currency, a monthly summary and a ranking
+of expense categories. It never prints and never asks for input: every
+function receives a DataFrame and returns a NEW DataFrame (or a list), and
+cli.py decides how to show it. The DataFrame received is never changed.
 
 Golden rule: different currencies are never added together. 10 EUR plus
 10 USD is not 20 of anything, so every total is grouped by currency first.
@@ -16,6 +16,10 @@ What is inside:
   expenses and balance.
 - monthly_summary(valid): one row per currency and month with income,
   expenses and balance.
+- category_ranking(valid): expenses per currency and category, with the
+  share of the currency's total expenses.
+- currencies_without_expenses(valid): the currencies with no expense rows,
+  so the CLI and the export can show N/A for them.
 
 Tools used:
 - groupby(...)["amount"].sum() and groupby(...).size().
@@ -23,6 +27,11 @@ Tools used:
 - reindex(columns=..., fill_value=0) so both columns always exist.
 - rename(columns=...), round(2), sort_values(), reset_index().
 - .dt.strftime("%Y-%m") to get the month of a date.
+- reset_index(name=...) to turn a Series of sums into a DataFrame.
+- groupby(...).transform("sum") to put the group total on every row.
+- sort_values with a list of columns and a list of ascending values.
+- A boolean mask to keep the expense rows only.
+- set difference and sorted() for the currencies without expenses.
 """
 
 import pandas as pd
@@ -89,3 +98,57 @@ def monthly_summary(valid: pd.DataFrame) -> pd.DataFrame:
     totals[MONEY_COLUMNS] = totals[MONEY_COLUMNS].round(2)
 
     return totals.reset_index().sort_values(["currency", "year_month"], ignore_index=True)
+
+
+def category_ranking(valid: pd.DataFrame) -> pd.DataFrame:
+    """Return expenses per currency and category, biggest first, with their share.
+
+    Columns: currency, category, total_expenses, share_of_currency_expenses_pct.
+    The share is the category's part of the total expenses of ITS currency,
+    so the shares of one currency add up to 100.
+
+    A currency with no expenses simply has no rows: nothing is divided by
+    zero, and no "N/A" is written here. The numbers stay numbers, so they
+    can still be sorted and compared; "N/A" is only written when printing
+    or exporting (see currencies_without_expenses).
+    """
+    # Expense rows only. A boolean mask selects them; valid is not changed.
+    expenses = valid.loc[valid["kind"] == "expense"]
+
+    # One row per currency and category. reset_index(name=...) turns the
+    # Series of sums into a DataFrame and names the sum column.
+    ranking = (
+        expenses.groupby(["currency", "category"])["amount"]
+        .sum()
+        .reset_index(name="total_expenses")
+    )
+
+    # transform("sum") gives the currency total back on EVERY row, so it
+    # lines up with total_expenses (sum alone would give one row per
+    # currency). The denominator is the total expenses of the row's own
+    # currency, which is why the column name says "currency_expenses".
+    currency_total = ranking.groupby("currency")["total_expenses"].transform("sum")
+    ranking["share_of_currency_expenses_pct"] = ranking["total_expenses"] / currency_total * 100
+
+    # Rounded after the division, so no rounding error is carried into the
+    # share, and BEFORE sorting: a float sum like 0.1 + 0.2 is
+    # 0.30000000000000004, so without rounding it would not tie with 0.30.
+    ranking[["total_expenses", "share_of_currency_expenses_pct"]] = ranking[
+        ["total_expenses", "share_of_currency_expenses_pct"]
+    ].round(2)
+
+    # Currency A to Z, then the biggest expense first, then category A to Z.
+    # The last key breaks ties: two categories with the same total always
+    # come out in the same order, so the output never changes between runs.
+    ranking = ranking.sort_values(
+        ["currency", "total_expenses", "category"], ascending=[True, False, True]
+    )
+    return ranking.reset_index(drop=True)
+
+
+def currencies_without_expenses(valid: pd.DataFrame) -> list[str]:
+    """Return the currencies in valid that have no expense rows, sorted A to Z."""
+    # Set difference: every currency, minus the ones that have an expense.
+    all_currencies = set(valid["currency"])
+    with_expenses = set(valid.loc[valid["kind"] == "expense", "currency"])
+    return sorted(all_currencies - with_expenses)
