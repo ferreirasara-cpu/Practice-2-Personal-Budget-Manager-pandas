@@ -83,6 +83,36 @@ def test_filter_bad_month(capsys) -> None:
     assert "YYYY-MM" in capsys.readouterr().err
 
 
+def test_bad_inputs_never_show_a_traceback(capsys) -> None:
+    # The README promises that every error is one line starting with
+    # "error:", never a Python traceback. Each of these used to crash.
+    bad_commands = [
+        # A folder instead of a file.
+        ["analyze", "data"],
+        # --out-dir pointing at a file that already exists.
+        ["export", VALID_SAMPLE, "--out-dir", "README.md"],
+        # A month that does not exist.
+        ["filter", VALID_SAMPLE, "--month", "2026-13"],
+        # A currency that is not accepted.
+        ["filter", VALID_SAMPLE, "--currency", "JPY"],
+    ]
+    for command in bad_commands:
+        assert main(command) == 1, command
+        captured = capsys.readouterr()
+        assert "Traceback" not in captured.out + captured.err, command
+        assert captured.err.startswith("error: "), command
+
+
+def test_export_into_a_nested_folder(capsys) -> None:
+    # --out-dir with a folder above it that does not exist yet.
+    nested = EXPORT_DIR / "2026" / "october"
+    delete_if_exists(nested / "monthly_summary.csv")
+    delete_if_exists(nested / "category_ranking.csv")
+    assert main(["export", VALID_SAMPLE, "--out-dir", str(nested)]) == 0
+    assert (nested / "monthly_summary.csv").exists()
+    assert (nested / "category_ranking.csv").exists()
+
+
 def test_export_writes_both_reports(capsys) -> None:
     # Both reports are written into the folder given with --out-dir.
     delete_if_exists(MONTHLY_REPORT)

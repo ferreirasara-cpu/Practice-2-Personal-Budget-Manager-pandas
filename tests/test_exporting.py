@@ -43,6 +43,10 @@ MONTHLY_REPORT = EXPORT_DIR / "monthly_summary.csv"
 RANKING_REPORT = EXPORT_DIR / "category_ranking.csv"
 TMP_INPUT_COPY = Path("tests/tmp_test_export_input.csv")
 NEW_FOLDER = Path("tests/tmp_test_new_folder")
+# Its own top folder, not inside NEW_FOLDER: test_out_folder_is_created
+# calls .rmdir() on NEW_FOLDER, which only works on an empty folder.
+NESTED_FOLDER = Path("tests/tmp_test_nested/2026/reports")
+TMP_NOT_A_FOLDER = Path("tests/tmp_test_not_a_folder.csv")
 
 
 def delete_if_exists(path: Path) -> None:
@@ -149,3 +153,30 @@ def test_out_folder_is_created() -> None:
     )
     assert monthly_path.exists()
     assert ranking_path.exists()
+
+
+def test_nested_out_folder_is_created() -> None:
+    # --out-dir reports/2026 has a folder above it that does not exist yet.
+    # mkdir without parents=True raised FileNotFoundError as a traceback.
+    delete_if_exists(NESTED_FOLDER / "monthly_summary.csv")
+    delete_if_exists(NESTED_FOLDER / "category_ranking.csv")
+    monthly_path, ranking_path = export_reports(
+        load_valid(VALID_SAMPLE), VALID_SAMPLE, out_dir=NESTED_FOLDER
+    )
+    assert monthly_path.exists()
+    assert ranking_path.exists()
+
+
+def test_out_dir_that_is_a_file_is_reported() -> None:
+    # --out-dir pointing at an existing FILE used to raise FileExistsError
+    # as a traceback. It must be a ValueError with a readable message, and
+    # the file must not be touched.
+    delete_if_exists(TMP_NOT_A_FOLDER)
+    TMP_NOT_A_FOLDER.write_text("not a folder\n", encoding="utf-8")
+    before = TMP_NOT_A_FOLDER.read_bytes()
+    with pytest.raises(ValueError) as error:
+        export_reports(
+            load_valid(VALID_SAMPLE), VALID_SAMPLE, out_dir=TMP_NOT_A_FOLDER
+        )
+    assert "not a folder" in str(error.value)
+    assert TMP_NOT_A_FOLDER.read_bytes() == before
