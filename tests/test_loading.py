@@ -1,15 +1,21 @@
 """
 test_loading.py - Tests for budget_manager/loading.py (pandas version).
 
-Each test checks one behavior of load_raw(path), following
-Think -> Predict -> Test: the expected value is written in the assert
-BEFORE the module exists.
+Each test checks one behavior of load_raw(path) or validate_rows(raw),
+following Think -> Predict -> Test: the expected value is written in the
+assert BEFORE the function exists.
 
 load_raw(path) must:
 - raise BudgetDataError with a clear message when the file is missing,
   empty, has only the header, or lacks some of the six REQUIRED_COLUMNS;
 - otherwise return a DataFrame where every value is text, plus a
   row_number column (the first data row is row 2, the header is row 1).
+
+validate_rows(raw) takes the DataFrame from load_raw and returns
+(valid, invalid):
+- valid: the rows with no problem, amount as a float, date as a real date;
+- invalid: the original text of each bad row, its row_number and a
+  reason column. Expected values come from tests/EXPECTED.md.
 
 How to run (from the project folder):
     uv run pytest -q
@@ -19,15 +25,19 @@ Tools used:
 - pytest.raises to check that an error is raised (asked for in this task).
 - pathlib: .write_text(), .exists(), .unlink() (manual 7.2, same as test_core.py).
 - len(df), df.iloc[0][...] to read the first row by position (manual 2.3).
+- df["column"].tolist() to compare a whole column with a list.
+- df.loc[condition, "column"] to pick the row with a given row_number.
 """
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
-from budget_manager.loading import BudgetDataError, load_raw
+from budget_manager.loading import BudgetDataError, load_raw, validate_rows
 
 VALID_SAMPLE = Path("data/sample_valid.csv")
+INVALID_SAMPLE = Path("data/sample_invalid.csv")
 
 # Temporary files only for these tests. Their names start with tmp_test_,
 # so .gitignore already keeps them out of Git.
@@ -90,3 +100,43 @@ def test_valid_sample_loads() -> None:
     assert df.iloc[0]["amount"] == "1800.00"
     # The header is row 1, so the first data row is row 2.
     assert df.iloc[0]["row_number"] == 2
+
+
+def reason_of(invalid: pd.DataFrame, row_number: int) -> str:
+    """The reason of the invalid row with this row_number, in lowercase."""
+    # .iloc[0]: the filter gives a column with one value; take that value.
+    return invalid.loc[invalid["row_number"] == row_number, "reason"].iloc[0].lower()
+
+
+def test_valid_sample_has_no_invalid_rows() -> None:
+    # From tests/EXPECTED.md: 22 valid rows, 0 invalid rows.
+    valid, invalid = validate_rows(load_raw(VALID_SAMPLE))
+    assert len(valid) == 22
+    assert len(invalid) == 0
+
+
+def test_invalid_sample_is_split() -> None:
+    # From tests/EXPECTED.md: T001 (row 2) and T002 (row 3) are valid,
+    # rows 4 to 10 are invalid.
+    valid, invalid = validate_rows(load_raw(INVALID_SAMPLE))
+    assert valid["id"].tolist() == ["T001", "T002"]
+    assert len(invalid) == 7
+    assert invalid["row_number"].tolist() == [4, 5, 6, 7, 8, 9, 10]
+
+
+def test_each_invalid_row_has_its_reason() -> None:
+    # The "reason should mention" column of tests/EXPECTED.md.
+    _, invalid = validate_rows(load_raw(INVALID_SAMPLE))
+    # Row 4 repeats id T001, first seen on row 2.
+    assert "duplicate" in reason_of(invalid, 4)
+    assert "row 2" in reason_of(invalid, 4)
+    # Row 5: 2026-02-30 does not exist.
+    assert "date" in reason_of(invalid, 5)
+    # Row 6 is negative, row 7 is "abc".
+    assert "amount" in reason_of(invalid, 6)
+    assert "amount" in reason_of(invalid, 7)
+    # Row 8 is "pets", row 10 is empty.
+    assert "category" in reason_of(invalid, 8)
+    assert "category" in reason_of(invalid, 10)
+    # Row 9 is JPY.
+    assert "currency" in reason_of(invalid, 9)
