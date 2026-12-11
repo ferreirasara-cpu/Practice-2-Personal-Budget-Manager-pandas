@@ -92,12 +92,15 @@ def export_reports(
     check_not_input(ranking_path, input_path)
 
     # Monthly report: the numbers as text with 2 decimals.
-    monthly = monthly_summary(valid)[MONTHLY_COLUMNS]
+    # .copy(): the columns are changed below, so this is a new table, not a
+    # view of the old one.
+    monthly = monthly_summary(valid)[MONTHLY_COLUMNS].copy()
     for column in ["income", "expenses", "balance"]:
         monthly[column] = format_money(monthly[column])
 
     # Ranking report: the numbers as text with 2 decimals.
-    ranking = category_ranking(valid)[RANKING_COLUMNS]
+    # .copy(): the same reason, the columns are changed below.
+    ranking = category_ranking(valid)[RANKING_COLUMNS].copy()
     for column in ["total_expenses", "share_of_currency_expenses_pct"]:
         ranking[column] = format_money(ranking[column])
 
