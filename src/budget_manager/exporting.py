@@ -11,6 +11,7 @@ What is inside:
 - NO_EXPENSES_CATEGORY: the text in the category column for a currency
   that has no expenses.
 - format_money(values): numbers -> text with 2 decimals.
+- prepare_out_dir(out_dir): creates the output folder, or says why it cannot.
 - check_not_input(output, input_path): refuses to write over the input.
 - export_reports(valid, input_path, ...): builds and writes both reports.
 
@@ -25,7 +26,8 @@ export stops with ValueError before writing anything. A report written
 over the transactions would destroy the data it was calculated from.
 
 Tools used:
-- pathlib: Path(), .resolve(), .mkdir(exist_ok=True), the / operator.
+- pathlib: Path(), .resolve(), .is_dir(), .mkdir(parents=True, exist_ok=True),
+  the / operator.
 - storage._atomic_write_csv, reused for both files.
 - df.to_dict("records") and list(df.columns) to give it rows and columns.
 - .map("{:.2f}".format) to write every number with 2 decimals.
@@ -61,6 +63,26 @@ def format_money(values: pd.Series) -> pd.Series:
     return values.map("{:.2f}".format)
 
 
+def prepare_out_dir(out_dir: Path) -> None:
+    """Create the output folder if needed, or raise ValueError saying why it cannot be used."""
+    # A path that is already a FILE (for example --out-dir README.md) would
+    # make mkdir raise FileExistsError, and a path with a folder that does
+    # not exist yet (for example --out-dir reports/2026) would make it raise
+    # FileNotFoundError. Both reached the user as a raw traceback.
+    if out_dir.exists() and not out_dir.is_dir():
+        raise ValueError(
+            f"Cannot write the reports into {out_dir}: it is a file, not a folder. "
+            f"Choose a folder name, for example --out-dir exports."
+        )
+    try:
+        # parents=True also creates the folders above it, so a path like
+        # reports/2026 works in one step.
+        # exist_ok=True: "no error if the folder is already there".
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as problem:
+        raise ValueError(f"Cannot create the folder {out_dir}: {problem}")
+
+
 def check_not_input(output: Path, input_path: Path) -> None:
     """Raise ValueError if output is the same file as input_path."""
     # resolve() turns a path into its full, real form. Without it,
@@ -86,10 +108,11 @@ def export_reports(
     monthly_path = out_dir / monthly_name
     ranking_path = out_dir / ranking_name
 
-    # Both checks BEFORE writing anything, so a bad second path never
+    # Every check BEFORE writing anything, so a bad second path never
     # leaves the first report written on its own.
     check_not_input(monthly_path, input_path)
     check_not_input(ranking_path, input_path)
+    prepare_out_dir(out_dir)
 
     # Monthly report: the numbers as text with 2 decimals.
     # .copy(): the columns are changed below, so this is a new table, not a
@@ -122,9 +145,6 @@ def export_reports(
         # currency. kind="stable" keeps the order of rows with the same
         # currency, so the ranking inside each currency is not shuffled.
         ranking = ranking.sort_values("currency", kind="stable", ignore_index=True)
-
-    # Creates the folder if it does not exist yet ("no error if it does").
-    out_dir.mkdir(exist_ok=True)
 
     # The same atomic helper as storage.py, reused on purpose: each file is
     # written to a temporary file and swapped in at the end, so a crash

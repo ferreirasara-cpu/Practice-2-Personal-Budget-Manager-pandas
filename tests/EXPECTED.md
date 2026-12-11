@@ -64,3 +64,55 @@ Calculated from the rows of the sample files with plain arithmetic, not with the
 | 8 | T007 | category (pets) |
 | 9 | T008 | currency (JPY) |
 | 10 | T009 | category (empty) |
+
+## Files built inside the tests
+
+### Three currencies (`test_all_three_currencies_stay_separate`)
+
+Every currency has 100.00 of income, so only the expenses differ. A single
+mixed total would be income 300.00 and expenses 90.00, which is the mistake
+this file is here to catch.
+
+| currency | income | expenses | balance | categories |
+|---|---|---|---|---|
+| EUR | 100.00 | 10.00 | 90.00 | food 10.00 = 100% |
+| USD | 100.00 | 20.00 | 80.00 | food 20.00 = 100% |
+| GBP | 100.00 | 60.00 | 40.00 | food 30.00 = 50%, home 30.00 = 50% |
+
+### Amount boundary (`test_the_maximum_amount_is_a_boundary`)
+
+`MAX_AMOUNT` is 1,000,000, and the rule is "at most", so:
+
+| amount | accepted | why |
+|---|---|---|
+| 1000000.00 | yes | exactly the maximum |
+| 1000000.01 | no | one cent over it |
+
+### The two rule sets agree (`test_*_rules_agree`)
+
+The same rules exist twice: value by value in `validation.py` (for the menu)
+and as boolean masks in `loading.py` (for pandas). These tests assert that
+both give the same verdict on the same value, so the two copies cannot drift
+apart unnoticed. Cases that must be **accepted** by both: `18.50`, `18.5`,
+`007`, `1000000`, `  18.50  `, `2026-09-01`, `2028-02-29`, `T001`, `t001`,
+` T001 `, `EUR`, `eur`, ` usd `, `GBP`. Cases that must be **rejected** by
+both: `0`, `-20.00`, `0.001`, `1.005`, `+18.50`, `.50`, `5.`, `1e3`,
+`1_000`, `nan`, `inf`, `1000000.01`, `2025-02-29`, `2026-02-30`,
+`2026-13-01`, `2026-9-1`, `26-09-01`, `T1`, `T0001`, `X001`, `T00A`, `JPY`,
+`EU`.
+
+### Header rules (`test_repeated_column_name_is_refused`, `test_reserved_column_name_is_refused`)
+
+| header | accepted | why |
+|---|---|---|
+| the six names | yes | |
+| the six names plus `subcategory` | yes | extra columns are ignored |
+| `amount` written twice | no | pandas would rename the second to `amount.1` and silently read only the first |
+| any header containing `row_number` | no | the program adds that column itself |
+| any header containing `reason` | no | the program adds that column itself |
+
+### Ragged lines (`test_line_with_too_many_values_is_refused`)
+
+Under a 6-name header, a line with 7 or with 4 values is refused and the
+message names the line. `"1,500"` in quotes is **one** value, so that line
+has 6 and is loaded; its amount is then rejected for the comma.
