@@ -37,6 +37,12 @@ import pandas as pd
 import pytest
 
 from budget_manager.loading import BudgetDataError, load_raw, validate_rows
+from budget_manager.validation import (
+    validate_amount,
+    validate_currency,
+    validate_date,
+    validate_id,
+)
 
 VALID_SAMPLE = Path("data/sample_valid.csv")
 INVALID_SAMPLE = Path("data/sample_invalid.csv")
@@ -48,6 +54,15 @@ TMP_HEADER_ONLY = Path("tests/tmp_test_header_only.csv")
 TMP_MISSING_COLUMNS = Path("tests/tmp_test_missing_columns.csv")
 TMP_ALL_BAD = Path("tests/tmp_test_all_bad.csv")
 TMP_NEEDS_CLEANING = Path("tests/tmp_test_needs_cleaning.csv")
+TMP_TOO_MANY = Path("tests/tmp_test_too_many_values.csv")
+TMP_TOO_FEW = Path("tests/tmp_test_too_few_values.csv")
+TMP_NOT_UTF8 = Path("tests/tmp_test_not_utf8.csv")
+TMP_BLANK_LINE = Path("tests/tmp_test_blank_line.csv")
+TMP_QUOTED_COMMA = Path("tests/tmp_test_quoted_comma.csv")
+TMP_REPEATED_COLUMN = Path("tests/tmp_test_repeated_column.csv")
+TMP_CRLF = Path("tests/tmp_test_crlf.csv")
+
+HEADER = "id,date,kind,category,amount,currency\n"
 
 
 def delete_if_exists(path: Path) -> None:
@@ -182,6 +197,220 @@ def test_file_with_only_bad_rows() -> None:
     valid, invalid = validate_rows(load_raw(TMP_ALL_BAD))
     assert len(valid) == 0
     assert len(invalid) == 2
+
+
+# The same rules are written twice: once value by value in validation.py,
+# for the menu, and once as boolean masks in loading.py, for pandas. Two
+# copies of a rule can drift apart, so these tests check that they still
+# agree on the values that are easy to get wrong. The lists hold every
+# tricky case I could think of, valid and invalid.
+TRICKY_AMOUNTS = [
+    "18.50", "18.5", "007",            # valid
+    "1000000", "1000000.00",           # exactly the maximum: valid
+    "1000000.01",                      # one cent over the maximum
+    "0", "0.00", "-0.00", "-20.00",    # not greater than zero
+    "0.001", "1.005",                  # more than 2 decimals
+    "+18.50", ".50", "5.",             # not a plain number
+    "1e3", "1_000", "nan", "inf",      # float() accepts these, we must not
+    "  18.50  ",                       # spaces: cleaned, so valid
+]
+TRICKY_DATES = [
+    "2026-09-01", "2028-02-29",        # valid (2028 is a leap year)
+    "2025-02-29", "2026-02-30",        # days that do not exist
+    "2026-13-01",                      # month 13
+    "2026-9-1", "2026-09-1", "26-09-01",  # right day, wrong shape
+]
+TRICKY_IDS = ["T001", "t001", " T001 ", "T1", "T0001", "X001", "T00A"]
+TRICKY_CURRENCIES = ["EUR", "eur", " usd ", "GBP", "JPY", "EU"]
+
+
+def scalar_accepts(check, value: str) -> bool:
+    """True if validation.py accepts the value (it raises ValueError if not)."""
+    try:
+        check(value)
+        return True
+    except ValueError:
+        return False
+
+
+def vector_accepts(tmp_path: Path, column: str, value: str) -> bool:
+    """True if loading.validate_rows accepts a row whose column holds value.
+
+    One row is written to a file with value in the column under test and
+    known good values everywhere else, so the only thing that can make the
+    row invalid is the value being tested.
+    """
+    row = {
+        "id": "T001", "date": "2026-09-01", "kind": "expense",
+        "category": "food", "amount": "10.00", "currency": "EUR",
+    }
+    row[column] = value
+    path = tmp_path / "one_row.csv"
+    path.write_text(
+        HEADER + ",".join(row[name] for name in row) + "\n", encoding="utf-8"
+    )
+    valid, _ = validate_rows(load_raw(path))
+    return len(valid) == 1
+
+
+@pytest.mark.parametrize("value", TRICKY_AMOUNTS)
+def test_amount_rules_agree(tmp_path: Path, value: str) -> None:
+    assert scalar_accepts(validate_amount, value) == vector_accepts(
+        tmp_path, "amount", value
+    ), f"validation.py and loading.py disagree about amount {value!r}"
+
+
+@pytest.mark.parametrize("value", TRICKY_DATES)
+def test_date_rules_agree(tmp_path: Path, value: str) -> None:
+    assert scalar_accepts(validate_date, value) == vector_accepts(
+        tmp_path, "date", value
+    ), f"validation.py and loading.py disagree about date {value!r}"
+
+
+@pytest.mark.parametrize("value", TRICKY_IDS)
+def test_id_rules_agree(tmp_path: Path, value: str) -> None:
+    assert scalar_accepts(validate_id, value) == vector_accepts(
+        tmp_path, "id", value
+    ), f"validation.py and loading.py disagree about id {value!r}"
+
+
+@pytest.mark.parametrize("value", TRICKY_CURRENCIES)
+def test_currency_rules_agree(tmp_path: Path, value: str) -> None:
+    assert scalar_accepts(validate_currency, value) == vector_accepts(
+        tmp_path, "currency", value
+    ), f"validation.py and loading.py disagree about currency {value!r}"
+
+
+def test_the_maximum_amount_is_a_boundary(tmp_path: Path) -> None:
+    # Exactly MAX_AMOUNT is accepted and one cent more is not. Written out
+    # as well as parametrised above, because this is the boundary the whole
+    # rule exists for.
+    assert vector_accepts(tmp_path, "amount", "1000000.00") is True
+    assert vector_accepts(tmp_path, "amount", "1000000.01") is False
+
+
+def test_a_folder_is_not_a_file() -> None:
+    # "analyze data/" must say what is wrong, not crash with IsADirectoryError.
+    with pytest.raises(BudgetDataError) as error:
+        load_raw("data")
+    assert "folder" in str(error.value)
+
+
+def test_line_with_too_many_values_is_refused() -> None:
+    # 7 values under a 6 name header. pandas would quietly use "T001" as the
+    # row label and shift every value one column to the left, so the file is
+    # refused instead, naming the line.
+    delete_if_exists(TMP_TOO_MANY)
+    TMP_TOO_MANY.write_text(
+        HEADER + "T001,2026-09-01,expense,food,10.00,EUR,extra\n", encoding="utf-8"
+    )
+    with pytest.raises(BudgetDataError) as error:
+        load_raw(TMP_TOO_MANY)
+    message = str(error.value)
+    assert "line 2 has 7 value(s)" in message
+    assert "exactly 6" in message
+
+
+def test_line_with_too_few_values_is_refused() -> None:
+    # 4 values under a 6 name header: the file is refused, because nothing
+    # says the two missing values are the last two columns.
+    delete_if_exists(TMP_TOO_FEW)
+    TMP_TOO_FEW.write_text(HEADER + "T001,2026-09-01,expense,food\n", encoding="utf-8")
+    with pytest.raises(BudgetDataError) as error:
+        load_raw(TMP_TOO_FEW)
+    assert "line 2 has 4 value(s)" in str(error.value)
+
+
+def test_repeated_column_name_is_refused() -> None:
+    # Two columns called amount. pandas does not complain: it renames the
+    # second to "amount.1", so every rule reads the first and 99.00 is
+    # dropped without a word. Which one was meant is ambiguous, so the file
+    # is refused instead of guessed.
+    delete_if_exists(TMP_REPEATED_COLUMN)
+    TMP_REPEATED_COLUMN.write_text(
+        "id,date,kind,category,amount,amount,currency\n"
+        "T001,2026-09-01,expense,food,10.00,99.00,EUR\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(BudgetDataError) as error:
+        load_raw(TMP_REPEATED_COLUMN)
+    assert "twice" in str(error.value)
+    assert "amount" in str(error.value)
+
+
+@pytest.mark.parametrize("reserved", ["row_number", "reason"])
+def test_reserved_column_name_is_refused(reserved: str) -> None:
+    # row_number and reason are added by the program. A file that already
+    # has a column with that name would have its own values overwritten
+    # without being told, so it is refused with a message that says so.
+    path = Path(f"tests/tmp_test_reserved_{reserved}.csv")
+    delete_if_exists(path)
+    path.write_text(
+        f"id,date,kind,category,amount,currency,{reserved}\n"
+        "T001,2026-09-01,expense,food,10.00,EUR,mine\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(BudgetDataError) as error:
+        load_raw(path)
+    assert reserved in str(error.value)
+
+
+def test_windows_line_endings_are_read() -> None:
+    # A file saved on Windows or exported by Excel ends its lines with
+    # \r\n. The \r must not end up inside the currency value.
+    delete_if_exists(TMP_CRLF)
+    TMP_CRLF.write_bytes(
+        (HEADER + "T001,2026-09-01,expense,food,10.00,EUR\n")
+        .replace("\n", "\r\n")
+        .encode("utf-8")
+    )
+    valid, invalid = validate_rows(load_raw(TMP_CRLF))
+    assert len(invalid) == 0
+    assert valid.iloc[0]["currency"] == "EUR"
+    assert valid.iloc[0]["amount"] == 10.00
+
+
+def test_quoted_comma_is_one_value() -> None:
+    # A quoted comma is part of the value, so this line has 6 values and the
+    # length check must not refuse it. The amount is then invalid (a comma),
+    # which is the validation step's job, not the loading step's.
+    delete_if_exists(TMP_QUOTED_COMMA)
+    TMP_QUOTED_COMMA.write_text(
+        HEADER + 'T001,2026-09-01,expense,food,"1,500",EUR\n', encoding="utf-8"
+    )
+    valid, invalid = validate_rows(load_raw(TMP_QUOTED_COMMA))
+    assert len(valid) == 0
+    assert "comma" in invalid.iloc[0]["reason"]
+
+
+def test_file_in_another_encoding_is_reported() -> None:
+    # A file saved by Excel as Latin-1: the message must say what to do,
+    # not talk about bytes and positions like Python's own error.
+    delete_if_exists(TMP_NOT_UTF8)
+    TMP_NOT_UTF8.write_bytes(
+        (HEADER + "T001,2026-09-01,expense,caf\xe9,10.00,EUR\n").encode("latin-1")
+    )
+    with pytest.raises(BudgetDataError) as error:
+        load_raw(TMP_NOT_UTF8)
+    assert "UTF-8" in str(error.value)
+
+
+def test_blank_line_does_not_shift_row_numbers() -> None:
+    # With a blank line on line 3, the second transaction is on line 4.
+    # Counting rows instead of lines would call it row 3 and send the user
+    # to the wrong line of their file.
+    delete_if_exists(TMP_BLANK_LINE)
+    TMP_BLANK_LINE.write_text(
+        HEADER
+        + "T001,2026-09-01,expense,food,10.00,EUR\n"
+        + "\n"
+        + "T002,2026-09-02,expense,food,-1.00,EUR\n",
+        encoding="utf-8",
+    )
+    df = load_raw(TMP_BLANK_LINE)
+    assert df["row_number"].tolist() == [2, 4]
+    _, invalid = validate_rows(df)
+    assert invalid["row_number"].tolist() == [4]
 
 
 def test_unambiguous_values_are_cleaned() -> None:

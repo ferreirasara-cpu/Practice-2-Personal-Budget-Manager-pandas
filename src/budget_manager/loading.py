@@ -17,6 +17,9 @@ report it.
 What is inside:
 - REQUIRED_COLUMNS: the six columns the file must have.
 - BudgetDataError: the error for a problem with the input file.
+- scan_lines(path): reads the file with the csv module and returns the
+  header as it is really written, plus the real line number and the number
+  of values of every data record.
 - load_raw(path): reads the file and returns a DataFrame of text, plus a
   row_number column with the line number in the file.
 - validate_rows(raw): checks every value with the same rules as
@@ -24,9 +27,10 @@ What is inside:
 - add_problem(problems, mask, message): internal helper of validate_rows.
 
 Tools used:
-- pathlib.Path and .exists().
+- pathlib.Path, .exists() and .is_file().
 - A custom exception class that inherits from Exception.
 - raise and try / except with specific errors only.
+- csv.reader and its .line_num, to count the values of every line.
 - pd.read_csv with dtype=str and keep_default_na=False.
 - A list comprehension to build REQUIRED_COLUMNS from FIELDS.
 - set difference and sorted() to find the missing columns.
@@ -37,6 +41,7 @@ Tools used:
 - .duplicated(keep="first") and groupby(...).transform("first").
 """
 
+import csv
 from pathlib import Path
 
 import pandas as pd
@@ -60,6 +65,41 @@ class BudgetDataError(Exception):
     """A problem with the input file that the user can fix (missing, empty, wrong columns)."""
 
 
+def scan_lines(path: Path) -> tuple[list[str], list[int], list[int]]:
+    """Return (header, line_numbers, field_counts) of a CSV file.
+
+    The csv module is used instead of pandas on purpose: it gives the REAL
+    line number of each record (.line_num), and how many values that line
+    really has. pandas cannot answer either question once it has fitted the
+    values into columns.
+
+    Blank lines are skipped, because pandas skips them too: without that,
+    the two would disagree about which line a row came from.
+
+    The header is returned on its own, as it is really written in the file.
+    pandas cannot be asked for it: when a name appears twice it renames the
+    second one (`amount` and `amount.1`), so by then the repeat is invisible.
+    The two lists hold one item per data record, the header excluded.
+    """
+    header: list[str] = []
+    line_numbers: list[int] = []
+    field_counts: list[int] = []
+    # newline="": the csv module handles the line endings itself (manual 7.3).
+    with open(path, newline="", encoding="utf-8") as file:
+        reader = csv.reader(file)
+        for number, values in enumerate(reader):
+            if number == 0:
+                header = values
+                continue
+            if values == []:
+                continue
+            # .line_num is the last physical line of the record, which is
+            # the line a person sees in their editor.
+            line_numbers.append(reader.line_num)
+            field_counts.append(len(values))
+    return header, line_numbers, field_counts
+
+
 def load_raw(path: str | Path) -> pd.DataFrame:
     """Read the CSV at path as text and add row_number (raise BudgetDataError if it cannot be used)."""
     path = Path(path)
@@ -72,26 +112,51 @@ def load_raw(path: str | Path) -> pd.DataFrame:
             f"with the header {','.join(REQUIRED_COLUMNS)}."
         )
 
-    # 2. dtype=str: every column is read as text, so "1800.00" stays "1800.00"
+    # 2. A folder also "exists", so `analyze data/` would reach pandas and
+    #    crash with IsADirectoryError. Name the real problem instead.
+    if not path.is_file():
+        raise BudgetDataError(
+            f"{path} is a folder, not a CSV file. Give the path of the file "
+            f"itself, for example {path}/sample_valid.csv."
+        )
+
+    # 3. dtype=str: every column is read as text, so "1800.00" stays "1800.00"
     #    and "T001" or "2026-09-01" are never guessed as another type.
     #    keep_default_na=False: empty cells stay "" instead of becoming NaN,
     #    and words like "NA" or "null" stay as written. Validation decides.
     try:
         df = pd.read_csv(path, dtype=str, keep_default_na=False)
     except pd.errors.EmptyDataError:
-        # 3. A 0 byte file has not even a header line.
+        # 4. A 0 byte file has not even a header line.
         raise BudgetDataError(
             f"The file {path.name} is empty. Its first line must be the header "
             f"{','.join(REQUIRED_COLUMNS)}."
         )
+    except UnicodeDecodeError:
+        # 5. A file saved in another encoding (for example Excel's Latin-1).
+        #    Python's own message talks about bytes and positions, which
+        #    says nothing to the person who has to fix the file.
+        raise BudgetDataError(
+            f"The file {path.name} is not UTF-8 text, so it cannot be read. "
+            f"Save it again as CSV UTF-8 and try once more."
+        )
+    except pd.errors.ParserError as problem:
+        # 6. A file that is not a table at all (for example a .xlsx renamed
+        #    to .csv), where even the columns cannot be found.
+        raise BudgetDataError(
+            f"The file {path.name} is not a readable CSV file: {problem}"
+        )
+    except OSError as problem:
+        # 7. No permission to read it, a broken link, a disk error.
+        raise BudgetDataError(f"The file {path.name} could not be read: {problem}")
 
-    # 4. A header but no rows below it.
+    # 8. A header but no rows below it.
     if len(df) == 0:
         raise BudgetDataError(
             f"The file {path.name} has no transactions: it only has the header line."
         )
 
-    # 5. Every required column must be there. The set difference finds ALL
+    # 9. Every required column must be there. The set difference finds ALL
     #    the missing ones at once, so the user fixes the header in one go.
     #    Extra columns (like subcategory) are allowed.
     missing = set(REQUIRED_COLUMNS) - set(df.columns)
@@ -102,11 +167,76 @@ def load_raw(path: str | Path) -> pd.DataFrame:
             f"separated by commas: {','.join(REQUIRED_COLUMNS)}."
         )
 
-    # 6. The line number in the file, for error messages. Row 1 is the header
-    #    and df.index starts at 0, so the first data row is 0 + 2 = 2.
-    df["row_number"] = df.index + 2
+    # 10. Every line must have as many values as the header has names.
+    #     A line with MORE values makes pandas quietly use the first value as
+    #     the row label instead of as the id, so every value of that line
+    #     lands in the wrong column; a line with FEWER values leaves the last
+    #     columns empty, and the program would blame the wrong column. In
+    #     both cases pandas cannot know which value belongs to which column,
+    #     so the file is refused as a whole instead of guessing (DESIGN.md).
+    header, line_numbers, field_counts = scan_lines(path)
 
-    # 7. The checked DataFrame, every value still as text.
+    # 10a. A name must not appear twice in the header. pandas does not
+    #      complain: it renames the second one to "amount.1" and every rule
+    #      then silently reads the first, so one of the two columns is
+    #      dropped without a word. Which one was meant is ambiguous, and
+    #      ambiguous data is reported, never guessed (DESIGN.md).
+    seen: set[str] = set()
+    repeated_names: set[str] = set()
+    for name in header:
+        if name in seen:
+            repeated_names.add(name)
+        seen.add(name)
+    repeated = sorted(repeated_names)
+    if repeated:
+        raise BudgetDataError(
+            f"The file {path.name} has the same column name twice: "
+            f"{', '.join(repeated)}. Give every column its own name, so it is "
+            f"clear which one holds the value."
+        )
+
+    # 10b. Two names are added by the program itself: row_number (the line a
+    #      row came from) and reason (why a row was rejected). A file that
+    #      already uses them would have its own values quietly overwritten.
+    reserved = sorted(set(header) & {"row_number", "reason"})
+    if reserved:
+        raise BudgetDataError(
+            f"The file {path.name} uses a column name the program needs for "
+            f"itself: {', '.join(reserved)}. Rename it, for example to "
+            f"'{reserved[0]}_original', so your own values are not overwritten."
+        )
+
+    expected = len(header)
+    wrong = [
+        (line, count)
+        for line, count in zip(line_numbers, field_counts)
+        if count != expected
+    ]
+    if wrong:
+        # Only the first three, so a badly broken file does not print
+        # hundreds of lines; the count says how many there are in total.
+        shown = "; ".join(
+            f"line {line} has {count} value(s)" for line, count in wrong[:3]
+        )
+        more = "" if len(wrong) <= 3 else f" (and {len(wrong) - 3} more)"
+        raise BudgetDataError(
+            f"The file {path.name} has {len(wrong)} line(s) with the wrong number "
+            f"of values: {shown}{more}. Every line must have exactly {expected} "
+            f"value(s), like the header. A comma inside a value must be quoted, "
+            f'for example "Rent, July".'
+        )
+
+    # 11. The line number in the file, for error messages. scan_lines gives
+    #     the real one, so a blank line in the middle of the file does not
+    #     shift every number after it.
+    if len(line_numbers) == len(df):
+        df["row_number"] = line_numbers
+    else:
+        # A record spread over several lines by a quoted newline: fall back
+        # to counting rows. Row 1 is the header, so the first row is 0 + 2.
+        df["row_number"] = df.index + 2
+
+    # 12. The checked DataFrame, every value still as text.
     return df
 
 
