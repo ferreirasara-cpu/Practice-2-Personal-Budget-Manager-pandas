@@ -119,8 +119,21 @@ sequenceDiagram
   code. I would also add recurring transactions, such as rent, as a
   `RecurringTransaction` subclass of `Transaction` (inheritance, manual 11.1),
   and limits in other currencies.
+
 ## Practice 2: invalid rows are quarantined, never deleted
 
 When the program saves the working file, the invalid rows it found when loading are appended to a separate file next to it (`transactions.rejected.csv`), with their row number and the reason. I chose to append instead of rewriting: a rewrite only knows the rows rejected in the current run, so rows quarantined in an earlier run would be lost. Rows from imported files are not quarantined, because the import file is only read and never changes.
 
 The quarantine file is written before the main file. If the main write fails, the bad rows are still in the main file and are quarantined again on the next run: a possible duplicate, but never a loss.
+
+### Cleaning decision
+
+Spaces around a value and upper or lower case are cleaned, because they have only one possible meaning: ` Food ` and `food`, or `eur` and `EUR`, are the same thing. Anything that could mean two things is rejected with a reason and never fixed: a date like `03/04/2026` (March or April?), an amount like `1,500` (1.5 or 1500?), a negative amount, or an amount written as text.
+
+For duplicate ids, the first valid row stays and every later copy is rejected with "first seen on row N". I rejected `keep=False` as an alternative, because it rejects every copy, so the real transaction would be thrown away together with the repeated one.
+
+### Architectural choice
+
+`loading.py`, `analysis.py` and `exporting.py` never print and never ask for input: they return DataFrames or raise errors, and only `cli.py` talks to the user. This way each function can be tested with one assert, and the same functions serve both the terminal commands and the exports. I rejected printing inside the analysis functions, because then they could not be tested without capturing the screen.
+
+The six columns (`id`, `date`, `kind`, `category`, `amount`, `currency`) are required; `subcategory` is optional and ignored by the analysis, so Practice 1 files still load.

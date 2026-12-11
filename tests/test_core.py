@@ -519,7 +519,7 @@ def test_invalid_limits_file_is_reported() -> None:
 # 10.keep rejected rows: Rejected rows are never deleted: before the main file is rewritten,
 # they are saved with their reason in a separate file called transactions.rejected.csv
 # ---------------------------------------------------------------------------
-def test_invalid_rows_are_kept_after_save():
+def test_invalid_rows_are_kept_after_save() -> None:
     clean_test_file()
 
     # my test file: 2 good rows and 1 bad row (the -5 is not allowed)
@@ -552,7 +552,7 @@ def test_invalid_rows_are_kept_after_save():
     clean_test_file()
 
 
-def test_quarantine_keeps_older_rows():
+def test_quarantine_keeps_older_rows() -> None:
     clean_test_file()
 
     # my test file: 1 good row and 1 bad row (the -5 is not allowed)

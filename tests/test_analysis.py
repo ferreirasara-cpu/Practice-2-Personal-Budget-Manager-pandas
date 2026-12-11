@@ -310,3 +310,13 @@ def test_filter_input_is_not_changed() -> None:
     filter_transactions(valid, year_month="2026-09", category="food")
     assert valid.columns.tolist() == columns_before
     assert len(valid) == rows_before
+
+
+def test_overview_income_is_float_when_there_is_no_income() -> None:
+    # September food has expenses only: income is 0.0 as a float (so it
+    # prints "0.00"), not the integer 0 that reindex fills in.
+    valid = load_valid(VALID_SAMPLE)
+    result = overview(filter_transactions(valid, year_month="2026-09", category="food"))
+    eur = row_of(result, "EUR")
+    assert eur["income"] == 0.0
+    assert result["income"].dtype == float
