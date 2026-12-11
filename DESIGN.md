@@ -105,6 +105,14 @@ sequenceDiagram
   hand (income 1,525.00, expenses 728.40, balance 796.60), and that undo
   still holds after closing and reopening the program (test
   `test_undo_is_saved_and_survives_restart`).
+
+  Those are the **Practice 1** totals for `data/sample_transactions.csv`.
+  Running `uv run budget analyze data/sample_transactions.csv` on the same
+  file gives expenses 748.40 and balance 776.60 instead, and that difference
+  is expected, not a bug: Practice 2 requires only the six columns and
+  ignores `subcategory`, so it accepts two rows that Practice 1 rejects —
+  T009 (subcategory `cinema`, which does not belong to `food`) at 12.00 and
+  T014 (empty subcategory) at 8.00. 728.40 + 12.00 + 8.00 = 748.40.
 - **Which boundary changed my design?** The amount `nan`. Python's
   `float("nan")` is accepted, and `nan <= 0` is `False`, so the first version
   of the check let it through. I changed the rule to `not amount > 0` and
@@ -131,6 +139,16 @@ The quarantine file is written before the main file. If the main write fails, th
 Spaces around a value and upper or lower case are cleaned, because they have only one possible meaning: ` Food ` and `food`, or `eur` and `EUR`, are the same thing. Anything that could mean two things is rejected with a reason and never fixed: a date like `03/04/2026` (March or April?), an amount like `1,500` (1.5 or 1500?), a negative amount, or an amount written as text.
 
 For duplicate ids, the first valid row stays and every later copy is rejected with "first seen on row N". I rejected `keep=False` as an alternative, because it rejects every copy, so the real transaction would be thrown away together with the repeated one.
+
+### A broken line stops the file, a bad value stops only its row
+
+There are two different kinds of problem, and they deserve different answers.
+
+A bad **value** is a problem with one row: the row is excluded, reported with its reason, and the other rows are analysed normally. A bad **line** — one that does not have as many values as the header has names — is a problem with the file, because nothing in it can be trusted. With one value too many, pandas does not complain: it quietly takes the first value as the row label, so `id` is read as `date`, `date` as `kind`, and so on down the line. The row would then be rejected for a reason that has nothing to do with what is actually wrong, and the person would go and fix the wrong column.
+
+So `load_raw` counts the values of every line with the `csv` module (which understands quoting, so `"Rent, July"` is one value) and refuses the whole file, naming the lines. I rejected `pd.read_csv(index_col=False)` as an alternative: it does stop the crash, but it does it by dropping the extra value without telling anyone, which is the silent correction the brief asks us not to make.
+
+The same pass gives each row its real line number, so a blank line in the middle of a file no longer makes every reported row number after it point one line too high.
 
 ### Architectural choice
 
