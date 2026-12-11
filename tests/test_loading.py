@@ -27,6 +27,8 @@ Tools used:
 - len(df), df.iloc[0][...] to read the first row by position (manual 2.3).
 - df["column"].tolist() to compare a whole column with a list.
 - df.loc[condition, "column"] to pick the row with a given row_number.
+- pathlib: .read_bytes() to compare a file before and after.
+- .year and .month of a date.
 """
 
 from pathlib import Path
@@ -44,6 +46,8 @@ INVALID_SAMPLE = Path("data/sample_invalid.csv")
 TMP_EMPTY = Path("tests/tmp_test_empty.csv")
 TMP_HEADER_ONLY = Path("tests/tmp_test_header_only.csv")
 TMP_MISSING_COLUMNS = Path("tests/tmp_test_missing_columns.csv")
+TMP_ALL_BAD = Path("tests/tmp_test_all_bad.csv")
+TMP_NEEDS_CLEANING = Path("tests/tmp_test_needs_cleaning.csv")
 
 
 def delete_if_exists(path: Path) -> None:
@@ -140,3 +144,57 @@ def test_each_invalid_row_has_its_reason() -> None:
     assert "category" in reason_of(invalid, 10)
     # Row 9 is JPY.
     assert "currency" in reason_of(invalid, 9)
+
+
+def test_invalid_row_keeps_original_text() -> None:
+    # Row 7 has amount "abc": invalid keeps the text exactly as in the file.
+    _, invalid = validate_rows(load_raw(INVALID_SAMPLE))
+    assert invalid.loc[invalid["row_number"] == 7, "amount"].iloc[0] == "abc"
+
+
+def test_valid_rows_have_real_types() -> None:
+    # Valid rows are converted: amount is a number, date is a real date.
+    valid, _ = validate_rows(load_raw(VALID_SAMPLE))
+    assert valid.loc[valid["id"] == "T001", "amount"].iloc[0] == 1800.0
+    # T009 is 2026-09-30: month 9 of 2026.
+    t009_date = valid.loc[valid["id"] == "T009", "date"].iloc[0]
+    assert t009_date.year == 2026
+    assert t009_date.month == 9
+
+
+def test_input_file_is_not_changed() -> None:
+    # Loading and validating only read the file, they never write it.
+    before = INVALID_SAMPLE.read_bytes()
+    validate_rows(load_raw(INVALID_SAMPLE))
+    after = INVALID_SAMPLE.read_bytes()
+    assert before == after
+
+
+def test_file_with_only_bad_rows() -> None:
+    # A negative amount and an unknown currency: nothing is valid.
+    delete_if_exists(TMP_ALL_BAD)
+    TMP_ALL_BAD.write_text(
+        "id,date,kind,category,amount,currency\n"
+        "T001,2026-09-01,expense,food,-10.00,EUR\n"
+        "T002,2026-09-02,expense,food,10.00,JPY\n",
+        encoding="utf-8",
+    )
+    valid, invalid = validate_rows(load_raw(TMP_ALL_BAD))
+    assert len(valid) == 0
+    assert len(invalid) == 2
+
+
+def test_unambiguous_values_are_cleaned() -> None:
+    # Lower case id, spaces around the category, lower case currency:
+    # each can only mean one thing, so the row is cleaned and stays valid.
+    delete_if_exists(TMP_NEEDS_CLEANING)
+    TMP_NEEDS_CLEANING.write_text(
+        "id,date,kind,category,amount,currency\n"
+        "t001,2026-09-01,expense, Food ,10.00,eur\n",
+        encoding="utf-8",
+    )
+    valid, _ = validate_rows(load_raw(TMP_NEEDS_CLEANING))
+    assert len(valid) == 1
+    assert valid.iloc[0]["id"] == "T001"
+    assert valid.iloc[0]["category"] == "food"
+    assert valid.iloc[0]["currency"] == "EUR"
