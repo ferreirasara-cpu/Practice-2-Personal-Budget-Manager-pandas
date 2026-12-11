@@ -427,6 +427,8 @@ makes this test fail, which shows the test really guards the rule.
 - [AI_DISCLOSURE.md](AI_DISCLOSURE.md): how AI was used.
 
 ## Reviewed version
+**Commit identifier:** `baf11cc55bcc42044c4f9877492f2abb3bae4722`
+(tag `practice-2-submission`). The commit after it only adds this line to the README; the code, tests and data are identical.
 
 The version to assess is the commit tagged **`practice-2-submission`** on
 `main`. To check out exactly that version:
