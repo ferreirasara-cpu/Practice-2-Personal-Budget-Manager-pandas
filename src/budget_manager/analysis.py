@@ -69,6 +69,10 @@ def totals_by_kind(df: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     # columns always exist, in a fixed order.
     totals = totals.reindex(columns=["income", "expense"], fill_value=0)
 
+    # When there are no rows of one kind, reindex fills that column with the
+    # integer 0, so it would print "0" instead of "0.00". Money is always float.
+    totals = totals.astype(float)
+
     # unstack leaves the name "kind" on the column labels; it is not a
     # column of the summary, so it is removed.
     totals.columns.name = None
