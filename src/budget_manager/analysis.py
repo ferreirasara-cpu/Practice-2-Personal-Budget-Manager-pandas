@@ -40,10 +40,11 @@ def totals_by_kind(df: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     # one column per kind. A group with no expenses gets 0 instead of NaN.
     totals = sums.unstack(fill_value=0)
 
-    # unstack only creates the columns it has seen: if NO row in df is an
-    # expense (for example the USD rows, which are all income), there is no
-    # "expense" column at all and totals["expense"] would crash with KeyError.
-    # reindex makes sure both columns always exist, in a fixed order.
+    # unstack only creates the columns it has seen. If NO row in df is an
+    # expense (or none is an income), for example a file with only income
+    # rows or one month with only income, that column is missing and
+    # totals["expense"] would crash with KeyError. reindex makes sure both
+    # columns always exist, in a fixed order.
     totals = totals.reindex(columns=["income", "expense"], fill_value=0)
 
     # unstack leaves the name "kind" on the column labels; it is not a
