@@ -3,9 +3,10 @@ analysis.py - Summaries of the valid transactions (pandas version).
 
 This file turns the valid DataFrame from loading.validate_rows into small
 summary tables: an overview per currency, a monthly summary and a ranking
-of expense categories. It never prints and never asks for input: every
-function receives a DataFrame and returns a NEW DataFrame (or a list), and
-cli.py decides how to show it. The DataFrame received is never changed.
+of expense categories, and filters the transactions. It never prints and
+never asks for input: every function receives a DataFrame and returns a
+NEW DataFrame (or a list), and cli.py decides how to show it. The
+DataFrame received is never changed.
 
 Golden rule: different currencies are never added together. 10 EUR plus
 10 USD is not 20 of anything, so every total is grouped by currency first.
@@ -20,6 +21,8 @@ What is inside:
   share of the currency's total expenses.
 - currencies_without_expenses(valid): the currencies with no expense rows,
   so the CLI and the export can show N/A for them.
+- filter_transactions(valid, year_month, category, currency): the rows
+  that match every filter given, with the same columns as valid.
 
 Tools used:
 - groupby(...)["amount"].sum() and groupby(...).size().
@@ -32,9 +35,19 @@ Tools used:
 - sort_values with a list of columns and a list of ascending values.
 - A boolean mask to keep the expense rows only.
 - set difference and sorted() for the currencies without expenses.
+- A mask that starts all True and is narrowed with & for each filter.
+- Default parameter values (None) for optional filters.
+- validate_month, validate_any_category, validate_currency from
+  validation.py, so a wrong filter value raises ValueError.
 """
 
 import pandas as pd
+
+from budget_manager.validation import (
+    validate_any_category,
+    validate_currency,
+    validate_month,
+)
 
 # The money columns, rounded at the end of each function.
 MONEY_COLUMNS: list[str] = ["income", "expenses", "balance"]
@@ -152,3 +165,45 @@ def currencies_without_expenses(valid: pd.DataFrame) -> list[str]:
     all_currencies = set(valid["currency"])
     with_expenses = set(valid.loc[valid["kind"] == "expense", "currency"])
     return sorted(all_currencies - with_expenses)
+
+
+def filter_transactions(
+    valid: pd.DataFrame,
+    year_month: str | None = None,
+    category: str | None = None,
+    currency: str | None = None,
+) -> pd.DataFrame:
+    """Return a copy of the rows of valid that match every filter given.
+
+    A filter left as None is not used. A wrong filter value (for example
+    month "2026-13" or category "pets") raises ValueError with a clear
+    message. A correct filter with no matching rows returns an empty
+    DataFrame, never an error: the CLI says "no transactions found".
+    The result has exactly the same columns as valid.
+    """
+    # Check every given value BEFORE filtering. Without this, a typo like
+    # "fod" would just match no rows, and the user would think they had no
+    # food expenses. The validate_ functions also clean the value the same
+    # way as validate_rows: "FOOD" -> "food", "usd" -> "USD".
+    if year_month is not None:
+        year_month = validate_month(year_month)
+    if category is not None:
+        category = validate_any_category(category)
+    if currency is not None:
+        currency = validate_currency(currency)
+
+    # Start with True for every row and narrow it with & once for each
+    # filter given. No chain of if/elif for every combination: month only,
+    # category only, or month AND category all come out of the same code.
+    mask = pd.Series(True, index=valid.index)
+    if year_month is not None:
+        # Year and month together, so September 2026 never matches
+        # September 2027. Computed on the fly: no column is added.
+        mask = mask & (valid["date"].dt.strftime("%Y-%m") == year_month)
+    if category is not None:
+        mask = mask & (valid["category"] == category)
+    if currency is not None:
+        mask = mask & (valid["currency"] == currency)
+
+    # .copy(): the caller gets its own table, so changing it never changes valid.
+    return valid.loc[mask].copy()
