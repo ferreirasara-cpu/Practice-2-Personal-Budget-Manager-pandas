@@ -2,440 +2,313 @@
 
 # 💶 Personal Budget Manager
 
-**Release 1 · Practice 1 · Python I**
+**Release 2 · Practice 2 · Python I**
 
 ![Python](https://img.shields.io/badge/Python-3.12%2B-004481?style=for-the-badge&logo=python&logoColor=white)
 ![uv](https://img.shields.io/badge/run_with-uv-1464A5?style=for-the-badge)
-![Tests](https://img.shields.io/badge/tests-22_passing-2DCCCD?style=for-the-badge)
-![Dependencies](https://img.shields.io/badge/dependencies-none-072146?style=for-the-badge)
+![Tests](https://img.shields.io/badge/tests-79_passing-2DCCCD?style=for-the-badge)
+![Dependencies](https://img.shields.io/badge/dependencies-pandas-072146?style=for-the-badge)
 
-A command line program to record my income and expenses, save them to a CSV
-file, see monthly reports by category, and set monthly spending limits.
-Categories and limits are inspired by the BBVA app ("Mi día a día" and
-"Mis presupuestos").
+Practice 2: the personal budget manager, now analyzing a CSV file of
+transactions with pandas.
 
 </div>
 
 > [!TIP]
-> **Try it in one minute:** `uv sync` → `uv run budget` → choose **6** and press
-> Enter twice to import the sample file → choose **4** for the report.
-> Tests: `uv run python tests/test_core.py`
+> **Try it in one minute:** `uv sync` → `uv run budget analyze data/sample_valid.csv`
+> Tests: `uv run pytest`
 
-## Brief checklist
+## Setup
 
-Where each part of the instructions can be found:
+Requirements: Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
 
-| The instructions asks for | Where it is |
-|---|---|
-| Add, list and report transactions | Menu options 1, 2, 3 and 4 · [Example](#example) |
-| Save and load from file | `storage.py`, saved after every change · [DESIGN.md](DESIGN.md) |
-| Validate inputs at entry points | `validation.py` · [Acceptance criteria](#acceptance-criteria) (AC1 to AC31) |
-| Transaction schema with predictable fields | [Transaction schema](#transaction-schema) |
-| Separated layers (CLI, service, storage) | `cli.py`, `services.py`, `storage.py` · [How it works](#how-it-works) |
-| Normal, boundary, malformed and round-trip tests | `tests/test_core.py` · [How to test](#how-to-test) |
-| Sample data with valid and invalid rows | `data/sample_transactions.csv` (7 valid in EUR and USD, 11 invalid) |
-| Design rationale | [DESIGN.md](DESIGN.md), first paragraph |
-| AI disclosure | [AI_DISCLOSURE.md](AI_DISCLOSURE.md) |
-| Stretch: undo that survives a restart | Menu option 7 · AC17 |
-| Exit ticket reflection | [DESIGN.md](DESIGN.md#reflection-exit-ticket) |
+```bash
+git clone https://github.com/ferreirasara-cpu/Practice-2-Personal-Budget-Manager-pandas
+cd Practice-2-Personal-Budget-Manager-pandas
+uv sync
+```
+
+`uv sync` installs pandas and pytest from `pyproject.toml`.
+
+## The data
+
+The input is a CSV file whose first line has these six columns, separated by
+commas:
+
+```
+id,date,kind,category,amount,currency
+```
+
+All six are required; if any is missing the file is refused with one message
+that lists every missing column. A `subcategory` column is optional and
+ignored by the analysis, so Practice 1 files still load.
+
+Every value is read as text, then checked row by row with the same rules as
+`validation.py` in Practice 1. Spaces around a value are removed, and `kind`
+and `category` are written in lower case, `id` and `currency` in upper case,
+because those changes have only one possible meaning. Anything else that is
+wrong is never fixed: the row is excluded and reported with its row number
+and the reason.
+
+| Column | Rule | Example |
+|---|---|---|
+| id | `T` and 3 digits (0 to 9); a repeated id keeps the first valid row | `T001` |
+| date | `YYYY-MM-DD`, and the date must exist (`2026-02-30` is rejected) | `2026-09-04` |
+| kind | `expense` or `income` | `expense` |
+| category | one of the categories of that kind: expense `food`, `transport`, `home`, `leisure`, `health`, `shopping`; income `salary`, `other_income` | `food` |
+| amount | a plain number with a dot for decimals, greater than 0, at most 1,000,000, at most 2 decimals | `18.50` |
+| currency | `EUR`, `USD` or `GBP` | `EUR` |
+
+## Commands
+
+```bash
+uv run budget analyze FILE
+uv run budget filter FILE [--month YYYY-MM] [--category NAME] [--currency CODE]
+uv run budget export FILE [--out-dir DIR]
+uv run budget
+```
+
+`uv run budget` with no command opens the Practice 1 menu, as before
+(`uv run budget menu` does the same). Every command returns exit code 0 when
+it works and 1 on an error, and an error is one line starting with `error:`,
+never a Python traceback.
+
+**Analyze:** an overview per currency, a monthly summary and the ranking of
+expense categories.
+
+```
+$ uv run budget analyze data/sample_valid.csv
+
+  Overview per currency
+  ─────────────────────
+currency  transactions  income  expenses  balance
+     EUR            20 3720.00   1894.29  1825.71
+     USD             2  700.00      0.00   700.00
+
+  Monthly summary
+  ───────────────
+currency year_month  income  expenses  balance
+     EUR    2026-09 1800.00    913.90   886.10
+     EUR    2026-10 1920.00    980.39   939.61
+     USD    2026-09  200.00      0.00   200.00
+     USD    2026-10  500.00      0.00   500.00
+
+  Category ranking
+  ────────────────
+Share of total expenses in the same currency
+currency  category  total_expenses  share_of_currency_expenses_pct
+     EUR      home         1300.00                           68.63
+     EUR      food          327.50                           17.29
+     EUR  shopping           89.99                            4.75
+     EUR   leisure           77.00                            4.06
+     EUR transport           55.50                            2.93
+     EUR    health           44.30                            2.34
+USD: no expenses, shares N/A
+```
+
+**Filter:** the transactions that match every filter given, then their
+overview. The filters can be combined; a wrong value (for example month
+`2026-5` or category `pets`) is an error, while a correct filter with no
+matches just says so.
+
+```
+$ uv run budget filter data/sample_valid.csv --month 2026-09 --category food
+
+  Matching transactions (4)
+  ─────────────────────────
+  id       date    kind category  amount currency
+T003 2026-09-04 expense     food   45.50      EUR
+T005 2026-09-10 expense     food   62.30      EUR
+T008 2026-09-22 expense     food   54.20      EUR
+T009 2026-09-30 expense     food   28.00      EUR
+
+  Overview per currency
+  ─────────────────────
+currency  transactions  income  expenses  balance
+     EUR             4    0.00    190.00  -190.00
+```
+
+```
+$ uv run budget filter data/sample_valid.csv --currency usd
+
+  Matching transactions (2)
+  ─────────────────────────
+  id       date   kind     category  amount currency
+T020 2026-09-15 income other_income  200.00      USD
+T021 2026-10-15 income       salary  500.00      USD
+
+  Overview per currency
+  ─────────────────────
+currency  transactions  income  expenses  balance
+     USD             2  700.00      0.00   700.00
+```
+
+**Export:** writes the two reports as CSV files (the folder is `exports` unless
+`--out-dir` says otherwise).
+
+```
+$ uv run budget export data/sample_valid.csv
+  ✔ Monthly summary written to exports/monthly_summary.csv
+  ✔ Category ranking written to exports/category_ranking.csv
+```
+
+**Invalid rows** are listed first, and the analysis continues with the valid
+ones:
+
+```
+$ uv run budget analyze data/sample_invalid.csv
+7 rows were invalid and excluded:
+  row 4: duplicate id T001 (first seen on row 2)
+  row 5: date must be a real date as YYYY-MM-DD, got '2026-02-30'
+  row 6: amount must be > 0, got -20.00
+  row 7: amount must be a number like 18.50, got 'abc'
+  row 8: category 'pets' is not valid for expense
+  row 9: currency must be one of EUR, GBP, USD, got 'JPY'
+  row 10: category is required
+```
+
+## Exports
+
+| File | Columns | One row per |
+|---|---|---|
+| `monthly_summary.csv` | currency, year_month, income, expenses, balance | currency and month |
+| `category_ranking.csv` | currency, category, total_expenses, share_of_currency_expenses_pct | currency and expense category, biggest first |
+
+Money and shares are written with 2 decimals (`1800.00`, not `1800.0`). A
+currency with no expenses gets one ranking row with category
+`(no expenses)`, total `0.00` and share `N/A`: nothing is divided by zero,
+and inside the program the shares stay numbers, so `N/A` is only written in
+the file a person reads.
+
+The input is never overwritten: if an output file is the input file, the
+export stops with an error before writing anything. Each file is written to a
+temporary file first and then swapped in, so a crash halfway never leaves a
+broken report.
+
+[`examples/exports/`](examples/exports/) has the two reports made from
+`data/sample_valid.csv`, so they can be read without running anything.
 
 ## How it works
 
-Each file has one job: only `cli.py` talks to the user and only `storage.py`
-touches the disk, so the logic can be tested without the menu.
+Each file has one job. `loading.py`, `analysis.py` and `exporting.py` never
+print and never ask for input: they return DataFrames or raise errors. Only
+`cli.py` talks to the user, so every function can be tested with an assert.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "arial", "lineColor": "#1464A5", "primaryTextColor": "#072146"}}}%%
-flowchart TD
-    U([User]) -->|chooses a menu option| CLI["cli.py<br/>menu, input and print"]
-    CLI -->|checks each answer while typing| VAL["validation.py<br/>rules and categories"]
-    CLI -->|add, list, report, import, undo| SRV["services.py<br/>Budget class"]
-    SRV -->|creates| MOD["models.py<br/>Transaction class"]
-    MOD -->|validates every field| VAL
-    SRV -->|load, and save after every change| STO["storage.py<br/>CSV files"]
-    STO -->|reads and writes| DATA[("data/transactions.csv")]
-    STO -->|reads and writes| LIM[("data/limits.csv")]
-    STO -.->|import only reads| SAMPLE[("data/sample_transactions.csv")]
-    TEST["tests/test_core.py"] -.->|tests directly, without the menu| SRV
+flowchart LR
+    CSV[("input CSV<br/>data/sample_valid.csv")] -->|read as text| LOAD["loading.py<br/>load_raw, validate_rows"]
+    LOAD -->|valid rows| ANA["analysis.py<br/>overview, monthly_summary,<br/>category_ranking, filter"]
+    ANA -->|summary tables| EXP["exporting.py<br/>export_reports"]
+    EXP -->|writes| OUT[("exports/<br/>monthly_summary.csv<br/>category_ranking.csv")]
+    U([User]) -->|analyze, filter, export| CLI["cli.py<br/>the only file that prints"]
+    CLI -.->|calls| LOAD
+    CLI -.->|calls| ANA
+    CLI -.->|calls| EXP
+    CLI -->|tables, invalid rows, errors| U
 
     classDef user fill:#2DCCCD,stroke:#072146,color:#072146
     classDef cli fill:#072146,stroke:#072146,color:#FFFFFF
     classDef logic fill:#004481,stroke:#072146,color:#FFFFFF
     classDef storage fill:#1973B8,stroke:#072146,color:#FFFFFF
     classDef data fill:#D4EDFC,stroke:#1464A5,color:#072146
-    classDef test fill:#FFFFFF,stroke:#1973B8,color:#072146,stroke-dasharray:4 3
     class U user
     class CLI cli
-    class SRV,MOD,VAL logic
-    class STO storage
-    class DATA,LIM,SAMPLE data
-    class TEST test
+    class LOAD,ANA logic
+    class EXP storage
+    class CSV,OUT data
 ```
 
-> [!IMPORTANT]
-> **Key design decision:** the program never saves over the file it imports
-> from. The sample file is only read (dashed arrow), because saving keeps only
-> the valid rows and would silently delete the invalid ones. Every change is
-> saved immediately, so undo still works after closing and reopening.
-> Full rationale and a second diagram: [DESIGN.md](DESIGN.md).
+The reasons behind these choices are in [DESIGN.md](DESIGN.md).
 
-## Setup
-
-Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+## Tests
 
 ```bash
-git clone https://github.com/ferreirasara-cpu/Practice-1_-Interactive-Personal-Budget-Manager
-cd Practice-1_-Interactive-Personal-Budget-Manager
-uv sync
+uv run pytest
 ```
 
-## How to run
+| File | What it checks |
+|---|---|
+| `tests/test_core.py` | the 27 Practice 1 tests: validation, saving, import, reports, limits, undo |
+| `tests/test_loading.py` | 13 tests: missing, empty and header only files, missing columns, every invalid row with its reason, cleaning, real types |
+| `tests/test_analysis.py` | 27 tests: overview, monthly summary, ranking and shares, ties, filters, month boundaries |
+| `tests/test_exporting.py` | 6 tests: both reports read back, N/A row, input never overwritten, no temporary files left |
+| `tests/test_cli.py` | 6 tests: the commands called like a user would, exit codes and error messages |
 
-```bash
-uv run budget
+The expected values come from [tests/EXPECTED.md](tests/EXPECTED.md),
+calculated by hand from the sample rows, not with the program under test.
+
+## Sample files
+
+| File | What it contains | Why |
+|---|---|---|
+| `data/sample_valid.csv` | 22 valid rows over September and October 2026: 20 in EUR, 2 in USD | the boundary rows T009 (2026-09-30) and T010 (2026-10-01) test the month split; USD has income only, so its shares must be N/A without dividing by zero |
+| `data/sample_invalid.csv` | 2 valid rows and 7 invalid ones | one row per problem: a repeated id, a date that does not exist, a negative amount, a text amount, an unknown category, an unknown currency and an empty category |
+| `data/sample_transactions.csv` | the Practice 1 sample, 7 valid and 11 invalid rows | still used by `tests/test_core.py` and by the menu's import option |
+
+## One pandas operation explained
+
+In `category_ranking`, the share of each category is its total divided by
+the total expenses of its own currency:
+
+```python
+currency_total = ranking.groupby("currency")["total_expenses"].transform("sum")
 ```
 
-`budget` is a command defined in `pyproject.toml` that starts
-`budget_manager/cli.py`. This also works:
-`uv run python -m budget_manager.cli`.
-
-By default the program saves to `data/transactions.csv` (created the first
-time). To use another file:
-
-```bash
-uv run budget --file data/other.csv
-```
+`.sum()` would give one row per currency (EUR 1894.29). `.transform("sum")`
+gives the same currency total back on every row instead, so it lines up with
+`total_expenses` and the two columns can be divided row by row. For the sample:
 
 ```
-════════════════════════════════════════════════════════════════════════
-                        PERSONAL BUDGET MANAGER
-════════════════════════════════════════════════════════════════════════
-  File: data/transactions.csv   ·   7 transaction(s)
-────────────────────────────────────────────────────────────────────────
-   [1]  Add a transaction
-   [2]  List all transactions
-   [3]  Filter transactions
-   [4]  Report
-   [5]  Monthly spending limits
-   [6]  Import a CSV file
-   [7]  Undo last transaction
-   [0]  Exit
-────────────────────────────────────────────────────────────────────────
+currency  category  total_expenses  currency_total
+     EUR      food          327.50         1894.29
+     EUR    health           44.30         1894.29
+     EUR      home         1300.00         1894.29
+     EUR   leisure           77.00         1894.29
+     EUR  shopping           89.99         1894.29
+     EUR transport           55.50         1894.29
 ```
 
-## Example
+So home is 1300.00 / 1894.29 × 100 = 68.63. USD has no rows here because it
+has no expenses. Grouping by currency is what keeps EUR and USD apart: a
+single total of every expense would add euros and dollars together.
 
-**1. Import the sample file** (option 6, then Enter). Valid rows are added and
-every invalid row is reported with its row number and the reason:
+## One test explained
 
-```
-  ✔ Imported 7 transaction(s)
-  ✖ 11 row(s) rejected:
-      Row 6: amount must be > 0, got -5
-      Row 7: amount must be > 0, got 0
-      Row 8: date '2026-13-40' does not exist
-      Row 9: category 'gym' is not valid for expense. Options: food, health, home, leisure, shopping, transport
-      ...
-```
-
-**2. List them** (option 2):
+`test_ranking_currencies_are_separate` in `tests/test_analysis.py` writes a
+small file with two expenses:
 
 ```
-  ID    DATE        KIND     CATEGORY / SUBCATEGORY               AMOUNT
-  ──────────────────────────────────────────────────────────────────────
-  T001  2026-09-01  income   salary / payroll              +1,500.00 EUR
-  T002  2026-09-02  expense  home / rent                     -650.00 EUR
-  T003  2026-09-04  expense  food / supermarket               -18.50 EUR
-  T004  2026-09-05  expense  food / restaurants               -24.90 EUR
-  T005  2026-09-16  income   other_income / bizum             +25.00 EUR
-  T006  2026-09-18  expense  leisure / sports                 -35.00 EUR
-  T007  2026-09-20  expense  shopping / electronics           -45.99 USD
-  ──────────────────────────────────────────────────────────────────────
-  7 transaction(s)
+T001,2026-09-01,expense,food,30.00,EUR
+T002,2026-09-02,expense,food,10.00,USD
 ```
 
-**3. Set limits and see the report** (option 5 for food 40, home 650 and
-leisure 100, then option 4 and month `2026-09`). There is one report per
-currency, and the limits are compared with that month's spending:
-
-```
-  2026-09 · EUR
-  ─────────────
-  Income            1,525.00
-  Expenses            728.40
-  ──────────────────────────
-  Balance             796.60
-
-  Expenses by category
-  home              650.00  ██████████████████░░  89%
-  food               43.40  █░░░░░░░░░░░░░░░░░░░   6%
-  leisure            35.00  █░░░░░░░░░░░░░░░░░░░   5%
-
-  2026-09 · USD
-  ─────────────
-  Income                0.00
-  Expenses             45.99
-  ──────────────────────────
-  Balance             -45.99
-
-  Expenses by category
-  shopping           45.99  ████████████████████ 100%
-
-  Limits for 2026-09 · EUR
-  ────────────────────────
-  food               43.40 / 40.00  ████████████████████ 108%  ✖ over by 3.40
-  home             650.00 / 650.00  ████████████████████ 100%  ✔ 0.00 left
-  leisure           35.00 / 100.00  ███████░░░░░░░░░░░░░  35%  ✔ 65.00 left
-```
-
-Press Enter instead of a month to see the report for all time.
-
-**4. A wrong answer is explained and asked again** (option 1):
-
-```
-  Date (YYYY-MM-DD): 2026-13-01
-  ✖ date '2026-13-01' does not exist. Try again.
-```
-
-## How to test
-
-```bash
-uv run python tests/test_core.py
-```
-
-Run it from the project folder (the tests open `data/sample_transactions.csv`).
-
-The 22 tests cover a normal case, boundary cases, malformed rows from the
-sample file, the save/load round trip, the report totals, undo after a
-restart, imports (a folder instead of a file, the same file twice, a file
-separated by `;`), the T999 id limit, monthly reports, and limits (under,
-exactly at, and over). Each one prints `✔` when it passes.
+It expects the share column to be `[100.0, 100.0]`: each expense is all of
+its own currency's spending. If the program divided by the total of every
+expense (40), the result would be 75 and 25, which would mean euros and
+dollars were mixed. Replacing the `transform` line with that single total
+makes this test fail, which shows the test really guards the rule.
 
 ## Known limitations
 
-- Ids go up to T999, so one file can hold at most 999 transactions. After
-  that, adding or importing shows a clear error and nothing is changed.
-- Transactions can't be edited or deleted one by one; only the last one
-  added can be undone (undo can be repeated).
-- Currencies are not converted, so there is one report per currency.
-- Limits are monthly and only in EUR, and the same `data/limits.csv` is used for
-  every transactions file.
-- Undo only removes transactions; limit changes are not undone (a limit is
-  changed or removed from its own menu option).
-- Categories are written in the code; adding one means editing validation.py.
-- The whole file is rewritten on every change. That's fine for a personal
-  budget, but it would be slow with very large files.
-- Dates in the future are accepted (useful for planned payments, but a typo
-  like 2062 instead of 2026 is not detected).
+- Amounts are floats, so sums can carry tiny errors; every result is rounded
+  to 2 decimals.
+- Only EUR, USD and GBP are accepted.
+- Currencies are never converted, so EUR and USD totals and shares cannot be
+  compared with each other.
+- Categories are fixed in `validation.py`; adding one means editing the code.
+- One user and one CSV file; there is no database and no sharing between
+  users.
+- In the Practice 1 menu, the row numbers in the quarantine file
+  (`transactions.rejected.csv`) refer to the file as it was when it was
+  loaded; after the file is saved again, the rows move.
 
-## Transaction schema
+## More documents
 
-Every transaction has all 7 fields. No field is optional, so every part of
-the program can rely on them.
+- [DESIGN.md](DESIGN.md): the design decisions and the alternatives I rejected.
+- [INTERPRETATION.md](INTERPRETATION.md): two findings from the reports and one limitation.
+- [AI_DISCLOSURE.md](AI_DISCLOSURE.md): how AI was used.
 
-| Field | Type | Allowed values | Example |
-|---|---|---|---|
-| id | text | `T` + 3 digits, unique, created by the program | `T001` |
-| date | text | ISO `YYYY-MM-DD`, must be a real date | `2026-09-04` |
-| kind | text | `expense` or `income` | `expense` |
-| category | text | one of the categories of that kind (below) | `food` |
-| subcategory | text | one of the subcategories of that category | `supermarket` |
-| amount | float | greater than 0, at most 1,000,000, at most 2 decimals | `18.50` |
-| currency | text | `EUR`, `USD` or `GBP` | `EUR` |
+## Reviewed version
 
-The instructions's schema has 6 fields; I added `subcategory` because the BBVA app
-groups spending in two levels (for example food → supermarket / restaurants),
-which gives a more useful report.
-
-| Kind | Category | Subcategories |
-|---|---|---|
-| expense | food | supermarket, restaurants, delivery, general |
-| expense | transport | public_transport, fuel, taxi, general |
-| expense | home | rent, utilities, internet, general |
-| expense | leisure | cinema, travel, sports, general |
-| expense | health | pharmacy, doctor, general |
-| expense | shopping | clothes, electronics, general |
-| income | salary | payroll, bonus, general |
-| income | other_income | bizum, refund, general |
-
-Monthly spending limits are saved separately in `data/limits.csv`, with
-the columns `category,limit` (for example `food,300.00`). The program only
-uses CSV files, no database. A limit can only be set on an
-expense category, its amount follows the same rules as a transaction amount,
-and limits are monthly and in EUR.
-
-## Acceptance criteria
-
-Each rule is a behavior that can be checked with a concrete input.
-AC1 to AC31 (except AC27) are checked in `tests/test_core.py`; AC27 is
-checked by running the command shown.
-
-<details>
-<summary><b>Show the 31 acceptance criteria</b></summary>
-
-| # | Input | Expected result |
-|---|---|---|
-| AC1 | `2026-09-04, expense, food, supermarket, 18.50, EUR` | Accepted, amount stored as 18.5 |
-| AC2 | Category ` Food `, currency `eur` | Accepted as `food` and `EUR` (cleaned) |
-| AC3 | Amount `0` | Rejected: `amount must be > 0, got 0` |
-| AC4 | Amount `-5` | Rejected: `amount must be > 0, got -5` (never made positive) |
-| AC5 | Amount `0.01` / `1000000` | Accepted (the limits are included) |
-| AC6 | Amount `18.555` | Rejected: `amount can have at most 2 decimals` (never rounded) |
-| AC7 | Amount `abc`, `nan`, `inf`, `1e3`, `1_000` | Rejected: `amount must be a number like 18.50` (`float()` alone would accept the last four) |
-| AC8 | Date `2026-13-40` / `2025-02-29` | Rejected: `date '...' does not exist` |
-| AC9 | Date `2024-02-29` | Accepted (leap year) |
-| AC10 | Category `gym` | Rejected and the valid options are listed (not mapped to "other") |
-| AC11 | `income` with category `food` | Rejected: the category must belong to the kind |
-| AC12 | `food` with subcategory `cinema` | Rejected: the subcategory must belong to the category |
-| AC13 | Currency `JPY` | Rejected: only EUR, USD, GBP |
-| AC14 | The same id twice in a file | First row kept, second reported: `Row N: id T003 is repeated` |
-| AC15 | Importing the sample file | 7 accepted, 11 rejected, each with its row number |
-| AC16 | Import a file that does not exist | `file '...' was not found` (not "Imported 0") |
-| AC17 | Undo, then close and reopen | The removed transaction is still gone |
-| AC18 | Report with EUR and USD | One report per currency, never added together |
-| AC19 | Month `2026-13` | Rejected: `month '2026-13' does not exist` |
-| AC20 | Report for `2026-10` | Only October transactions are counted |
-| AC21 | Limit on `salary` (income) | Rejected: limits are only for expense categories |
-| AC22 | Spent 650.00 with a limit of 650.00 | Not over: `✔ 0.00 left` (the limit itself is allowed) |
-| AC23 | Spent 43.40 with a limit of 40.00 | Over: `✖ over by 3.40` |
-| AC24 | `limits.csv` with `gym,50`, a repeated category, or a wrong first line | Bad limits reported with their row number, the rest still load, no crash |
-| AC25 | Import `data` (a folder, not a file) | `file 'data' was not found` (no crash) |
-| AC26 | Add a transaction after T999 | Rejected: `the file is full: ids only go up to T999`; an import that does not fit adds nothing |
-| AC27 | `uv run budget --file data/sample_transactions.csv` | Refused: the sample file is only for importing, so its invalid rows are never lost |
-| AC28 | Import the sample file twice | The second time adds nothing: each repeated row is reported as `already in your budget, not imported again`, totals do not double |
-| AC29 | Amount `18,50` (decimal comma) | Rejected: `amount must use a dot for decimals and no commas, like 18.50` (never guessed) |
-| AC30 | Month `２０２６-０９` (full-width digits) | Rejected: `month must be YYYY-MM` (only the digits 0 to 9 are accepted) |
-| AC31 | A CSV separated by `;` (Spanish Excel) | One clear error: `has no column(s) id, date, ...`, instead of one error per row |
-
-</details>
-
-## Reference
-
-<details>
-<summary><b>Project structure</b></summary>
-
-```
-├── data/
-│   ├── sample_transactions.csv   # sample data with valid and invalid rows
-│   ├── transactions.csv          # created by the program (not on GitHub)
-│   └── limits.csv                # created by the program (not on GitHub)
-├── src/budget_manager/
-│   ├── models.py                 # the Transaction class
-│   ├── validation.py             # the rules and the category lists
-│   ├── services.py               # the Budget class: add, list, filter, report, import, undo
-│   ├── storage.py                # reading and writing the CSV files
-│   └── cli.py                    # the menu (the only file with input() and print())
-├── tests/
-│   └── test_core.py              # tests written with assert
-├── pyproject.toml                # project settings and the "budget" command
-├── README.md
-├── DESIGN.md                     # design rationale and diagrams
-└── AI_DISCLOSURE.md              # how AI was used
-```
-
-</details>
-
-<details>
-<summary><b>Every feature and rule, with the Python tool used</b></summary>
-
-### Features
-
-Every function has a docstring and type hints, as contracts (manual 4.1).
-The only exception: parameters that receive a function (`check`, `action`)
-have no type hint, because that needs a tool we did not see in class.
-
-- Transaction -> a class with __init__ that checks every field before
-  saving it, so an invalid transaction can never exist (models.py)
-- Create a transaction from a CSV row -> @classmethod from_dict(row) (models.py)
-- Turn a transaction back into a row -> to_dict() returning a dictionary (models.py)
-- Amount with its sign for the balance -> @property signed_amount (models.py)
-- Budget -> a class that contains the list of transactions (composition)
-  and saves the file after every change (services.py)
-- Protect the list from outside changes -> stored as _transactions and shown
-  through a @property that returns a copy (encapsulation) (services.py)
-- Last transaction for undo -> @property last_transaction (services.py)
-- Menu -> while True loop with input(), a dictionary that maps each option
-  to its function, break to exit (cli.py)
-- Ask again until the answer is valid -> while True with try / except (cli.py)
-- Optional filters that still reject typos -> a function that returns a
-  lambda (cli.py)
-- Choose the data file when starting -> argparse with a --file option (cli.py)
-- Start with "uv run budget" -> [project.scripts] in pyproject.toml
-- Add a transaction -> list.append() and save (services.py)
-- Automatic id (T001, T002...) -> max() of the existing numbers + 1 (0 when
-  there are none, with a conditional expression)
-  and the f-string f"T{number:03d}" (services.py)
-- List transactions -> sorted(key=lambda t: (t.date, t.id)) (services.py)
-- Filter by kind or category -> list comprehension with a condition (services.py)
-- Totals by category -> dictionary built with totals.get(category, 0) + amount (services.py)
-- Percentage of each category -> dictionary comprehension, calculated in
-  services.py so the CLI only shows it (services.py)
-- Total income, total expenses and balance -> sum() over generator
-  expressions and round(x, 2) (services.py)
-- Report per currency -> set comprehension to find the currencies used (services.py)
-- Import a CSV file -> load the other file and give each valid row a new id;
-  the other file is only read, never written (services.py)
-- A folder or a missing file can't be imported -> Path(path).is_file() (services.py)
-- Never open the sample file as the working file -> comparing two Path
-  objects with == (cli.py)
-- Save to file -> with open(..., "w", newline="") and csv.DictWriter (storage.py)
-- Load from file -> csv.DictReader, enumerate(start=2), pathlib.Path (storage.py)
-- Undo last transaction -> list.pop() and save the whole file again, so the
-  file always matches the program, even after a restart (services.py)
-- Monthly report and filter -> t.date.startswith(month) and slicing
-  t.date[:7] to list the months used (services.py)
-- One rule for "this currency and this month" -> a private helper method
-  _select() used by every query (services.py)
-- Monthly limits saved to a second CSV file -> csv.DictReader /
-  csv.DictWriter with the columns category,limit in data/limits.csv (storage.py)
-- Set or remove a limit -> dictionary assignment and dict.pop() (services.py)
-- Spent vs. limit -> a list of dictionaries, one per category, sorted by
-  percentage used (services.py)
-- Tables, report and bars -> f-string alignment (:<10, :>14, :,.2f),
-  .center() and string repetition ("█" * n) (cli.py)
-
-### Rules
-
-Each transaction has: id, date, kind, category, subcategory, amount, currency.
-All fields are required.
-
-- Required fields -> .strip() and raise ValueError if empty
-- Clean spaces and capitals -> .strip(), .lower(), .upper()
-- Id must look like T001 and can't repeat -> re.fullmatch(r"T[0-9]{3}") and a
-  set of ids already seen
-- Date must be a real date in YYYY-MM-DD -> re.fullmatch for the format,
-  then date.fromisoformat() to reject dates like 2026-13-40
-- Kind is expense or income -> "in" a set
-- Filter category may belong to any kind -> set union of both dictionaries' keys
-- Category must exist for that kind -> two dictionaries, EXPENSE_CATEGORIES
-  and INCOME_CATEGORIES, checked with "in"
-- Subcategory must belong to its category -> each category holds a list of
-  its subcategories, checked with "in"
-- Amount is a plain number like 18.50 -> "," in text for a clear message,
-  then re.fullmatch(r"-?[0-9]+(\.[0-9]+)?") before float(), so "1e3",
-  "1_000", "nan" and "inf" are rejected
-- Amount greater than 0, at most 1,000,000, at most 2 decimals -> comparisons,
-  and re.fullmatch with [0-9]{1,2} for the decimals
-- Only the digits 0 to 9 in ids, dates and months -> [0-9] instead of \d,
-  which also accepts digits of other alphabets
-- Importing the same transactions twice does not count them twice -> a set
-  of tuples (date, kind, category, subcategory, amount, currency) and "in"
-- A file separated by ";" gives one clear error -> a list comprehension of
-  the columns missing from the row dictionary
-- Currency must be EUR, USD or GBP -> "in" a set
-- Clear error messages -> raise ValueError(f"amount must be > 0, got {value}")
-- Bad rows don't stop the file from loading -> try / except / else inside the
-  loop, enumerate(rows, start=2) for the row number, accepted and rejected lists
-- Values are cleaned but never corrected: a negative amount is rejected, not
-  turned positive, and a bad date is never guessed
-- Reports are shown separately for each currency, never added together
-- Month must be YYYY-MM with a month from 01 to 12 -> re.fullmatch and
-  slicing text[5:] with int()
-- A limit only for expense categories -> reuses validate_category("expense", ...)
-- A limit amount -> reuses validate_amount, so the same rules apply
-- A bad limits file never crashes the program -> try / except / else per
-  row with its row number, a set check for repeated categories, and one
-  message if the first line is wrong
-
-
-</details>
+Last code commit `XXXXXXX`, final version tagged `practice-2-submission`.
