@@ -13,7 +13,24 @@ What is inside:
 - Input helpers: ask_until_valid() and optional().
 - One function per menu option: add, list, filter, report, limits,
   import, undo.
-- main(): reads the --file option with argparse and runs the menu loop.
+- run_menu(args): the Practice 1 menu loop, on the --file option.
+- Practice 2 commands (pandas): load_valid(), show_money_table() and one
+  handler per subcommand: run_analyze, run_filter, run_export.
+- COMMANDS: a dictionary from subcommand name to its handler.
+- build_parser() and main(argv): read the command line and run a command.
+
+Commands:
+    uv run budget                       the Practice 1 menu (same as "menu")
+    uv run budget --file X              the menu on another file
+    uv run budget menu                  the Practice 1 menu
+    uv run budget analyze FILE          overview, monthly summary, ranking
+    uv run budget filter FILE [--month YYYY-MM] [--category NAME] [--currency CODE]
+                                        the matching transactions and their overview
+    uv run budget export FILE [--out-dir DIR]
+                                        writes the two CSV reports (default: exports/)
+
+main returns 0 when everything went well and 1 on an error, so a script
+that runs the program can check if it worked (the exit code).
 
 Tools used:
 - The menu loop: while True + input() + break (manual 2.3, 4.3).
@@ -24,12 +41,18 @@ Tools used:
 - f-string alignment and widths (:<10, :>12, :,.2f) and .center() for titles
   (manual 8.2; .center() itself is a display extra, see AI_DISCLOSURE.md).
 - String repetition ("─" * 60) to draw lines and bars.
-- argparse for the --file option (manual 9.3).
+- argparse for the --file option and the subcommands (manual 9.3).
 - if __name__ == "__main__": so importing the file does not start the menu.
+- A dictionary that maps subcommands to handler functions, like the menu.
+- try / except around the handler: one place turns BudgetDataError and
+  ValueError into "error: ..." on sys.stderr, with no traceback (manual 3.2).
+- print(..., file=sys.stderr) and sys.exit(main()) for the exit code.
+- DataFrame.to_string(index=False, float_format=...) to print a table.
 
 How to run:
     uv run budget
     uv run python -m budget_manager.cli --file data/other.csv
+    uv run budget analyze data/sample_valid.csv
 
 Rules followed:
 - The program always saves to its own file (data/transactions.csv by default).
@@ -43,8 +66,22 @@ Rules followed:
 """
 
 import argparse
+import sys
 from pathlib import Path
 
+import pandas as pd
+
+# analysis.filter_transactions is imported as filter_valid, because this
+# file already has a filter_transactions function for menu option 3.
+from budget_manager.analysis import (
+    category_ranking,
+    currencies_without_expenses,
+    monthly_summary,
+    overview,
+)
+from budget_manager.analysis import filter_transactions as filter_valid
+from budget_manager.exporting import export_reports
+from budget_manager.loading import BudgetDataError, load_raw, validate_rows
 from budget_manager.models import Transaction
 from budget_manager.services import Budget
 from budget_manager.validation import (
@@ -414,23 +451,15 @@ def show_menu(budget: Budget) -> None:
     print("─" * WIDTH)
 
 
-def main() -> None:
-    """Start the program: read --file, load the budget and run the menu loop."""
-    # argparse reads options written after the command (manual 9.3),
-    # for example: uv run budget --file data/test.csv
-    parser = argparse.ArgumentParser(description="Personal budget manager")
-    parser.add_argument(
-        "--file", default=DATA_FILE, help=f"CSV file to use (default: {DATA_FILE})"
-    )
-    args = parser.parse_args()
-
+def run_menu(args: argparse.Namespace) -> int:
+    """The Practice 1 menu: load the budget from --file and run the menu loop."""
     # Key design decision (DESIGN.md): the sample file is never written.
     # Working on it would save only its valid rows and silently delete the
     # invalid ones, so we refuse it. Comparing Path objects (not text) means
     # "data/sample_transactions.csv" and "./data/sample_transactions.csv" match.
     if Path(args.file) == Path(SAMPLE_FILE):
         error(f"{SAMPLE_FILE} is only for importing (option 6). Use another file.")
-        return
+        return 1
 
     # A file that cannot be read at all (for example separated by ";") stops
     # the program with a clear message instead of a crash (manual 3.2).
@@ -438,7 +467,7 @@ def main() -> None:
         budget = Budget(args.file)
     except ValueError as problem:
         error(str(problem))
-        return
+        return 1
 
     # If the working file has bad rows (for example, edited by hand), warn the user.
     if budget.rejected:
@@ -476,9 +505,165 @@ def main() -> None:
         # Ctrl+C or Ctrl+D: exit cleanly. Nothing is lost, because every
         # change was already saved to the file.
         print("\n\n  Goodbye! (all changes were already saved)\n")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Practice 2 commands (pandas): load, analyze, filter, export
+# ---------------------------------------------------------------------------
+
+def load_valid(path: str) -> pd.DataFrame:
+    """Load and validate the file; print the invalid rows and return the valid ones."""
+    # BudgetDataError (missing, empty, wrong columns) is not caught here:
+    # main catches it once for every command.
+    valid, invalid = validate_rows(load_raw(path))
+
+    # Invalid rows are reported, never hidden, and the valid ones are used.
+    if len(invalid) > 0:
+        print(f"{len(invalid)} rows were invalid and excluded:")
+        # zip pairs each row number with its reason.
+        for row_number, reason in zip(invalid["row_number"], invalid["reason"]):
+            print(f"  row {row_number}: {reason}")
+
+    if len(valid) == 0:
+        raise BudgetDataError(f"{path} has no valid transactions to analyze.")
+    return valid
+
+
+def show_money_table(df: pd.DataFrame) -> None:
+    """Print a DataFrame as a table, money with 2 decimals, without the index."""
+    # float_format: 3720.0 is shown as "3720.00", like in the reports.
+    print(df.to_string(index=False, float_format="{:.2f}".format))
+
+
+def show_ranking(valid: pd.DataFrame) -> None:
+    """Print the category ranking and the currencies without expenses."""
+    section("Category ranking")
+    print("Share of total expenses in the same currency")
+    ranking = category_ranking(valid)
+    if len(ranking) > 0:
+        show_money_table(ranking)
+    # "N/A" is only written here, when printing: the numbers stay numbers.
+    for currency in currencies_without_expenses(valid):
+        print(f"{currency}: no expenses, shares N/A")
+
+
+def run_analyze(args: argparse.Namespace) -> int:
+    """Command analyze: overview, monthly summary and category ranking."""
+    valid = load_valid(args.input_file)
+    section("Overview per currency")
+    show_money_table(overview(valid))
+    section("Monthly summary")
+    show_money_table(monthly_summary(valid))
+    show_ranking(valid)
+    return 0
+
+
+def run_filter(args: argparse.Namespace) -> int:
+    """Command filter: the matching transactions, then their overview."""
+    valid = load_valid(args.input_file)
+    # A wrong month, category or currency raises ValueError: main reports it.
+    result = filter_valid(
+        valid, year_month=args.month, category=args.category, currency=args.currency
+    )
+
+    # No match is not an error: say so and finish normally.
+    if len(result) == 0:
+        print(
+            f"No transactions match month={args.month} "
+            f"category={args.category} currency={args.currency}"
+        )
+        return 0
+
+    section(f"Matching transactions ({len(result)})")
+    # row_number is only for error messages, so it is not shown here.
+    show_money_table(result.drop(columns="row_number"))
+    section("Overview per currency")
+    show_money_table(overview(result))
+    return 0
+
+
+def run_export(args: argparse.Namespace) -> int:
+    """Command export: write the two CSV reports and print where they went."""
+    valid = load_valid(args.input_file)
+    # Writing over the input raises ValueError: main reports it.
+    monthly_path, ranking_path = export_reports(
+        valid, args.input_file, out_dir=args.out_dir
+    )
+    success(f"Monthly summary written to {monthly_path}")
+    success(f"Category ranking written to {ranking_path}")
+    return 0
+
+
+# A dictionary from command name to its handler, like the menu's actions
+# dictionary: no if / elif chain (manual 4.3).
+COMMANDS = {
+    "analyze": run_analyze,
+    "filter": run_filter,
+    "export": run_export,
+    "menu": run_menu,
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The command line: the --file option and the four subcommands (manual 9.3)."""
+    parser = argparse.ArgumentParser(description="Personal budget manager")
+    # --file is for the menu, for example: uv run budget --file data/test.csv
+    parser.add_argument(
+        "--file", default=DATA_FILE, help=f"CSV file for the menu (default: {DATA_FILE})"
+    )
+
+    # dest="command": the name of the subcommand is saved in args.command.
+    # Not required: with no subcommand, args.command is None and the menu runs.
+    subparsers = parser.add_subparsers(dest="command")
+
+    # The file argument is called input_file (shown as FILE in the help),
+    # so it never mixes with the --file option of the menu.
+    analyze = subparsers.add_parser(
+        "analyze", help="overview, monthly summary and category ranking"
+    )
+    analyze.add_argument("input_file", metavar="FILE", help="CSV file to analyze")
+
+    filter_parser = subparsers.add_parser(
+        "filter", help="the matching transactions and their overview"
+    )
+    filter_parser.add_argument("input_file", metavar="FILE", help="CSV file to filter")
+    filter_parser.add_argument("--month", help="a month as YYYY-MM, for example 2026-09")
+    filter_parser.add_argument("--category", help="a category, for example food")
+    filter_parser.add_argument("--currency", help="a currency, for example EUR")
+
+    export = subparsers.add_parser("export", help="write the two CSV reports")
+    export.add_argument("input_file", metavar="FILE", help="CSV file to export")
+    export.add_argument(
+        "--out-dir", default="exports", help="folder for the reports (default: exports)"
+    )
+
+    subparsers.add_parser("menu", help="the interactive menu (same as no command)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Read the command line, run the command and return 0 (ok) or 1 (error)."""
+    # argv=None means "read the real command line"; a test can pass a list
+    # instead, for example main(["analyze", "data/sample_valid.csv"]).
+    args = build_parser().parse_args(argv)
+
+    # No subcommand: the Practice 1 menu, exactly as before.
+    if args.command is None:
+        return run_menu(args)
+
+    # One place catches the errors of every command: a missing file, an
+    # empty file, missing columns, a bad month or exporting over the input
+    # print one clear line instead of a Python traceback.
+    try:
+        return COMMANDS[args.command](args)
+    except (BudgetDataError, ValueError) as problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 1
 
 
 # Runs main() only when this file is started directly,
 # not when it is imported (for example, by the tests).
 if __name__ == "__main__":
-    main()
+    # sys.exit gives main's 0 or 1 to the terminal as the exit code.
+    sys.exit(main())
